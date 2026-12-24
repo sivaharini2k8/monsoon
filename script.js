@@ -171,6 +171,7 @@ class GameEngine {
     this.bells = this.createBells();
     this.hoveredBell = null;
     this.selectedBell = null;
+    this.struckSequence = [];
     this.noteParticles = [];
     this.audioCtx = null;
 
@@ -600,6 +601,16 @@ class GameEngine {
 
     // Gentle score feedback
     this.score += 10 * this.combo;
+    this.struckSequence.push({
+      id: bell.id,
+      note: bell.note,
+      key: bell.key,
+      color: bell.ringColor,
+      time: now,
+    });
+    if (this.struckSequence.length > 8) {
+      this.struckSequence.shift();
+    }
     this.updateHUD();
     return true;
   }
@@ -773,6 +784,7 @@ class GameEngine {
     this.bells = this.createBells();
     this.hoveredBell = null;
     this.selectedBell = null;
+    this.struckSequence = [];
     this.noteParticles = [];
     this.clickIndicator = null;
     this.chimePulses = [];
@@ -1065,6 +1077,59 @@ class GameEngine {
     this.drawLanterns(ctx);
     this.drawForegroundFoliage(ctx);
     this.drawRain(ctx);
+    this.drawStruckSequence(ctx);
+  }
+
+  /**
+   * Renders the rolling sequence of recently struck carillon bells.
+   */
+  drawStruckSequence(ctx) {
+    if (this.state !== GAME_STATE.RUNNING || this.struckSequence.length === 0) {
+      return;
+    }
+
+    const { LOGICAL_WIDTH: w } = this.config;
+    const pillW = 48;
+    const pillH = 26;
+    const gap = 8;
+    const totalW = this.struckSequence.length * pillW + (this.struckSequence.length - 1) * gap;
+    const startX = (w - totalW) / 2;
+    const y = 84;
+
+    ctx.save();
+    // Subtle backdrop tray
+    ctx.fillStyle = "rgba(9, 24, 30, 0.56)";
+    ctx.strokeStyle = "rgba(224, 184, 104, 0.25)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(startX - 12, y - 6, totalW + 24, pillH + 12, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = '700 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+
+    this.struckSequence.forEach((entry, i) => {
+      const px = startX + i * (pillW + gap);
+      const isLatest = i === this.struckSequence.length - 1;
+
+      ctx.fillStyle = isLatest ? entry.color : "rgba(20, 48, 56, 0.78)";
+      ctx.beginPath();
+      ctx.roundRect(px, y, pillW, pillH, 10);
+      ctx.fill();
+
+      ctx.strokeStyle = entry.color;
+      ctx.globalAlpha = isLatest ? 1 : 0.6;
+      ctx.lineWidth = isLatest ? 1.8 : 1;
+      ctx.stroke();
+
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = isLatest ? "#132220" : entry.color;
+      ctx.fillText(entry.note, px + pillW / 2, y + pillH / 2 + 0.5);
+    });
+
+    ctx.restore();
   }
 
   /**
