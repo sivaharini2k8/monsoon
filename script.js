@@ -48,6 +48,12 @@ const GAME_CONFIG = Object.freeze({
     { name: "D6 Harmony",  subtitle: "Bamboo Sluice",   notes: ["D4", "F#4", "B4"] },
     { name: "E Minor 7",   subtitle: "Storm Horizon",   notes: ["E4", "B4", "D5", "E5"] },
   ]),
+  LEVEL_1: Object.freeze({
+    TITLE: "Level 1",
+    NAME: "Hillside Paddy Sluice",
+    OBJECTIVE: "Unlock all 5 acoustic gates",
+    WATER_CALM_SCALE: 0.72,
+  }),
   COLORS: Object.freeze({
     // Sky & atmosphere
     SKY_TOP: "#09171e",
@@ -187,6 +193,7 @@ class GameEngine {
     this.puzzleFlashAlpha = 0;
     this.gates = this.createGates();
     this.gears = this.createGears();
+    this.levelCompleted = false;
     this.noteParticles = [];
 
     // Harmonic chord puzzle state
@@ -201,6 +208,7 @@ class GameEngine {
 
     // Mechanical interlocking gear chain connecting the acoustic gates
     this.gears = this.createGears();
+    this.levelCompleted = false;
 
     this.audioCtx = null;
     this.soundEnabled = true;
@@ -869,7 +877,8 @@ class GameEngine {
 
         const allUnlocked = this.gates.every((g) => g.unlocked);
         if (allUnlocked && newlyUnlocked) {
-          this.showChordFeedback(`✦ All Acoustic Gates Unlocked — Sanctuary in Harmony!`, "match");
+          this.levelCompleted = true;
+          this.showChordFeedback(`✦ Level 1 Complete — Sanctuary in Harmony!`, "match");
         } else if (newlyUnlocked) {
           this.showChordFeedback(`✦ ${chord.name} — ${gate.label} Unlocked!`, "match");
         } else {
@@ -1081,6 +1090,7 @@ class GameEngine {
     this.puzzleFlashAlpha = 0;
     this.gates = this.createGates();
     this.gears = this.createGears();
+    this.levelCompleted = false;
     this.noteParticles = [];
     this.clickIndicator = null;
     this.chimePulses = [];
@@ -1428,7 +1438,74 @@ class GameEngine {
       ctx.fillRect(0, 0, this.config.LOGICAL_WIDTH, this.config.LOGICAL_HEIGHT);
     }
     this.drawChordPuzzle(ctx);
+    this.drawLevelObjective(ctx);
     this.drawStruckSequence(ctx);
+  }
+
+  /**
+   * Renders the compact Level 1 objective tracker in the top-left corner.
+   */
+  drawLevelObjective(ctx) {
+    if (this.state !== GAME_STATE.RUNNING) return;
+
+    const lvl = this.config.LEVEL_1;
+    const unlockedCount = this.gates.filter((g) => g.unlocked).length;
+    const total = this.gates.length;
+    const ratio = total > 0 ? unlockedCount / total : 0;
+
+    const x = 22;
+    const y = 78;
+    const w = 212;
+    const h = 62;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(9, 24, 30, 0.64)";
+    ctx.strokeStyle = this.levelCompleted
+      ? "rgba(122, 232, 214, 0.55)"
+      : "rgba(224, 184, 104, 0.28)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = this.levelCompleted ? "#7ae8d6" : "#f6df9f";
+    ctx.font = '700 11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(`${lvl.TITLE}  •  ${lvl.NAME}`, x + 12, y + 17);
+
+    ctx.fillStyle = "rgba(218, 236, 240, 0.85)";
+    ctx.font = '500 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(
+      this.levelCompleted
+        ? "✦ All Gates Unlocked!"
+        : `Gates: ${unlockedCount} / ${total}`,
+      x + 12,
+      y + 34
+    );
+
+    // Objective progress bar
+    const barX = x + 12;
+    const barY = y + 46;
+    const barW = w - 24;
+    const barH = 6;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, barH, 3);
+    ctx.fill();
+
+    if (ratio > 0) {
+      const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+      grad.addColorStop(0, "#5ca37a");
+      grad.addColorStop(1, this.levelCompleted ? "#7ae8d6" : "#f2cf80");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(barX, barY, barW * ratio, barH, 3);
+      ctx.fill();
+    }
+
+    ctx.restore();
   }
 
   /**
