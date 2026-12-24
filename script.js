@@ -41,6 +41,13 @@ const GAME_CONFIG = Object.freeze({
     { id: "bell-6", note: "D5",  freq: 587.33, x: 948, y: 540, size: 0.90, key: "6", top: "#cbe0dc", bottom: "#4e7473", ring: "#d9efeb" },
     { id: "bell-7", note: "E5",  freq: 659.25, x: 1098, y: 468, size: 0.84, key: "7", top: "#e8f2f0", bottom: "#63858a", ring: "#f2fbf9" },
   ]),
+  CHORDS: Object.freeze([
+    { name: "D Major",     subtitle: "Morning Mist",    notes: ["D4", "F#4", "A4"] },
+    { name: "B Minor",     subtitle: "Terrace Shade",   notes: ["F#4", "B4", "D5"] },
+    { name: "E Suspended", subtitle: "Monsoon Drift",   notes: ["E4", "A4", "B4"] },
+    { name: "D6 Harmony",  subtitle: "Bamboo Sluice",   notes: ["D4", "F#4", "B4"] },
+    { name: "E Minor 7",   subtitle: "Storm Horizon",   notes: ["E4", "B4", "D5", "E5"] },
+  ]),
   COLORS: Object.freeze({
     // Sky & atmosphere
     SKY_TOP: "#09171e",
@@ -173,7 +180,20 @@ class GameEngine {
     this.hoveredBell = null;
     this.selectedBell = null;
     this.struckSequence = [];
+    this.activeChordIndex = 0;
+    this.chordBuffer = [];
+    this.chordsSolved = 0;
+    this.chordFeedback = null;
+    this.puzzleFlashAlpha = 0;
     this.noteParticles = [];
+
+    // Harmonic chord puzzle state
+    this.activeChordIndex = 0;
+    this.chordBuffer = [];
+    this.chordsSolved = 0;
+    this.chordFeedback = null;
+    this.puzzleFlashAlpha = 0;
+
     this.audioCtx = null;
     this.soundEnabled = true;
     this.ambientGain = null;
@@ -721,8 +741,79 @@ class GameEngine {
     if (this.struckSequence.length > 8) {
       this.struckSequence.shift();
     }
+
+    this.evaluateChordStrike(bell);
     this.updateHUD();
     return true;
+  }
+
+  /**
+   * Returns the current target harmonic chord definition.
+   */
+  getActiveChord() {
+    const chords = this.config.CHORDS;
+    return chords[this.activeChordIndex % chords.length];
+  }
+
+  /**
+   * Displays a temporary chord puzzle feedback banner.
+   */
+  showChordFeedback(text, type) {
+    this.chordFeedback = {
+      text,
+      type, // "match" | "miss" | "progress"
+      timer: type === "match" ? 2.1 : 1.35,
+      maxTimer: type === "match" ? 2.1 : 1.35,
+    };
+  }
+
+  /**
+   * Evaluates a struck bell against the active harmonic chord puzzle.
+   */
+  evaluateChordStrike(bell) {
+    const chord = this.getActiveChord();
+    if (!chord) return;
+
+    if (chord.notes.includes(bell.note)) {
+      if (!this.chordBuffer.includes(bell.note)) {
+        this.chordBuffer.push(bell.note);
+        this.showChordFeedback(
+          `${bell.note} resonates (${this.chordBuffer.length}/${chord.notes.length})`,
+          "progress"
+        );
+      }
+
+      // Check if all required notes of the chord have been struck
+      if (this.chordBuffer.length === chord.notes.length) {
+        this.chordsSolved += 1;
+        this.combo = Math.min(8, this.combo + 1);
+        this.harmony = Math.min(100, this.harmony + 15);
+        this.score += 150 * this.combo;
+        this.puzzleFlashAlpha = 0.28;
+
+        this.showChordFeedback(`✦ ${chord.name} — Harmony Restored!`, "match");
+
+        // Play celebratory chord arpeggio echo
+        chord.notes.forEach((noteName, i) => {
+          const targetBell = this.bells.find((b) => b.note === noteName);
+          if (!targetBell) return;
+          window.setTimeout(() => {
+            if (this.soundEnabled && this.state === GAME_STATE.RUNNING) {
+              this.playBellTone(targetBell.freq);
+            }
+          }, 90 + i * 70);
+        });
+
+        this.chordBuffer = [];
+        this.activeChordIndex = (this.activeChordIndex + 1) % this.config.CHORDS.length;
+      }
+    } else {
+      // Incorrect bell for the active chord: reset combination
+      this.harmony = Math.max(0, this.harmony - 10);
+      this.combo = 1;
+      this.chordBuffer = [];
+      this.showChordFeedback(`✕ ${bell.note} breaks ${chord.name} — Sequence Reset`, "miss");
+    }
   }
 
   /**
@@ -900,6 +991,11 @@ class GameEngine {
     this.hoveredBell = null;
     this.selectedBell = null;
     this.struckSequence = [];
+    this.activeChordIndex = 0;
+    this.chordBuffer = [];
+    this.chordsSolved = 0;
+    this.chordFeedback = null;
+    this.puzzleFlashAlpha = 0;
     this.noteParticles = [];
     this.clickIndicator = null;
     this.chimePulses = [];
@@ -1073,6 +1169,17 @@ class GameEngine {
         this.noteParticles.splice(i, 1);
       }
     }
+
+    // Update chord feedback banner & golden completion flash
+    if (this.chordFeedback) {
+      this.chordFeedback.timer -= dt;
+      if (this.chordFeedback.timer <= 0) {
+        this.chordFeedback = null;
+      }
+    }
+    if (this.puzzleFlashAlpha > 0) {
+      this.puzzleFlashAlpha = Math.max(0, this.puzzleFlashAlpha - dt * 0.6);
+    }
   }
 
   /**
@@ -1192,7 +1299,89 @@ class GameEngine {
     this.drawLanterns(ctx);
     this.drawForegroundFoliage(ctx);
     this.drawRain(ctx);
+    if (this.puzzleFlashAlpha > 0.002) {
+      ctx.fillStyle = `rgba(246, 223, 159, ${this.puzzleFlashAlpha.toFixed(3)})`;
+      ctx.fillRect(0, 0, this.config.LOGICAL_WIDTH, this.config.LOGICAL_HEIGHT);
+    }
+    this.drawChordPuzzle(ctx);
     this.drawStruckSequence(ctx);
+  }
+
+  /**
+   * Renders the active harmonic chord target card and feedback banner.
+   */
+  drawChordPuzzle(ctx) {
+    if (this.state !== GAME_STATE.RUNNING) return;
+    const chord = this.getActiveChord();
+    if (!chord) return;
+
+    const { LOGICAL_WIDTH: w } = this.config;
+    const centerX = w / 2;
+    const y = 78;
+    const slotW = 54;
+    const slotH = 28;
+    const gap = 8;
+    const notesTotalW = chord.notes.length * slotW + (chord.notes.length - 1) * gap;
+    const cardW = Math.max(250, notesTotalW + 44);
+    const cardH = 66;
+
+    ctx.save();
+    // Frosted card background
+    ctx.fillStyle = "rgba(9, 24, 30, 0.68)";
+    ctx.strokeStyle = "rgba(224, 184, 104, 0.34)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(centerX - cardW / 2, y, cardW, cardH, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    // Chord name header
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#f6df9f";
+    ctx.font = '700 13px Georgia, "Palatino Linotype", serif';
+    ctx.fillText(`Chord: ${chord.name}  •  ${chord.subtitle}`, centerX, y + 17);
+
+    // Note slots
+    const startX = centerX - notesTotalW / 2;
+    const slotY = y + 30;
+    ctx.font = '700 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+
+    chord.notes.forEach((noteName, i) => {
+      const matched = this.chordBuffer.includes(noteName);
+      const sx = startX + i * (slotW + gap);
+
+      ctx.fillStyle = matched ? "#f0cf84" : "rgba(20, 48, 56, 0.85)";
+      ctx.beginPath();
+      ctx.roundRect(sx, slotY, slotW, slotH, 9);
+      ctx.fill();
+
+      ctx.strokeStyle = matched ? "#fff1c7" : "rgba(224, 184, 104, 0.45)";
+      ctx.lineWidth = matched ? 1.8 : 1;
+      ctx.stroke();
+
+      ctx.fillStyle = matched ? "#132220" : "#e8f4f6";
+      ctx.fillText(noteName, sx + slotW / 2, slotY + slotH / 2 + 0.5);
+    });
+
+    // Temporary feedback toast below the chord card
+    if (this.chordFeedback) {
+      const fb = this.chordFeedback;
+      const alpha = Math.min(1, fb.timer / Math.min(0.45, fb.maxTimer));
+      const color =
+        fb.type === "match"
+          ? "#ffe6a6"
+          : fb.type === "miss"
+            ? "#ff9b8f"
+            : "#b8ebe4";
+
+      ctx.globalAlpha = alpha;
+      ctx.font = '600 13px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillStyle = color;
+      ctx.fillText(fb.text, centerX, y + cardH + 18);
+    }
+
+    ctx.restore();
   }
 
   /**
@@ -1203,13 +1392,13 @@ class GameEngine {
       return;
     }
 
-    const { LOGICAL_WIDTH: w } = this.config;
-    const pillW = 48;
-    const pillH = 26;
-    const gap = 8;
+    const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h } = this.config;
+    const pillW = 44;
+    const pillH = 22;
+    const gap = 6;
     const totalW = this.struckSequence.length * pillW + (this.struckSequence.length - 1) * gap;
     const startX = (w - totalW) / 2;
-    const y = 84;
+    const y = h - 72;
 
     ctx.save();
     // Subtle backdrop tray
