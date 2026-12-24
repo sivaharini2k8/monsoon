@@ -29,7 +29,17 @@ const GAME_CONFIG = Object.freeze({
     COLLIDER_RADIUS: 22,
     ARRIVE_THRESHOLD: 6,
     SWING_DURATION: 0.28,
+    INTERACT_RADIUS: 92,
   }),
+  BELL_SCALE: Object.freeze([
+    { id: "bell-1", note: "D4",  freq: 293.66, x: 185, y: 452, size: 1.24, key: "1", top: "#f2d28b", bottom: "#8c5c28", ring: "#f6df9f" },
+    { id: "bell-2", note: "E4",  freq: 329.63, x: 342, y: 506, size: 1.15, key: "2", top: "#e8c47e", bottom: "#7d5426", ring: "#f0d08a" },
+    { id: "bell-3", note: "F#4", freq: 369.99, x: 492, y: 432, size: 1.08, key: "3", top: "#d9c98c", bottom: "#5f6435", ring: "#e5dca0" },
+    { id: "bell-4", note: "A4",  freq: 440.00, x: 642, y: 572, size: 1.02, key: "4", top: "#f6df9f", bottom: "#9c7433", ring: "#ffe6a6" },
+    { id: "bell-5", note: "B4",  freq: 493.88, x: 794, y: 472, size: 0.96, key: "5", top: "#d8e0b8", bottom: "#5c7056", ring: "#e4edd0" },
+    { id: "bell-6", note: "D5",  freq: 587.33, x: 948, y: 540, size: 0.90, key: "6", top: "#cbe0dc", bottom: "#4e7473", ring: "#d9efeb" },
+    { id: "bell-7", note: "E5",  freq: 659.25, x: 1098, y: 468, size: 0.84, key: "7", top: "#e8f2f0", bottom: "#63858a", ring: "#f2fbf9" },
+  ]),
   COLORS: Object.freeze({
     // Sky & atmosphere
     SKY_TOP: "#09171e",
@@ -156,6 +166,13 @@ class GameEngine {
     this.clickIndicator = null;
     this.chimePulses = [];
 
+    // Terrace-sluice carillon bell system
+    this.bells = this.createBells();
+    this.hoveredBell = null;
+    this.selectedBell = null;
+    this.noteParticles = [];
+    this.audioCtx = null;
+
     this.handleResize = this.handleResize.bind(this);
     this.handleKeyDown = this.handleKeyDown.bind(this);
     this.handleKeyUp = this.handleKeyUp.bind(this);
@@ -164,6 +181,75 @@ class GameEngine {
     this.handlePointerUp = this.handlePointerUp.bind(this);
     this.isPointerDragging = false;
     this.loop = this.loop.bind(this);
+  }
+
+  /**
+   * Creates the tuned terrace-sluice carillon bell objects.
+   */
+  createBells() {
+    return this.config.BELL_SCALE.map((def, index) => ({
+      index,
+      id: def.id,
+      note: def.note,
+      freq: def.freq,
+      x: def.x,
+      y: def.y,
+      size: def.size,
+      key: def.key,
+      colorTop: def.top,
+      colorBottom: def.bottom,
+      ringColor: def.ring,
+      radius: 34 * def.size,
+      swingAngle: 0,
+      swingVel: 0,
+      highlight: 0,
+      ringTimer: 0,
+      isHovered: false,
+      isNearPlayer: false,
+      isSelected: false,
+    }));
+  }
+
+  /**
+   * Lazily initializes and plays a synthesized bronze carillon bell tone via Web Audio API.
+   */
+  playBellTone(freq) {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+
+    if (!this.audioCtx) {
+      this.audioCtx = new AudioContextClass();
+    }
+    if (this.audioCtx.state === "suspended") {
+      this.audioCtx.resume().catch(() => {});
+    }
+
+    const now = this.audioCtx.currentTime;
+    const master = this.audioCtx.createGain();
+    master.gain.setValueAtTime(0.001, now);
+    master.gain.exponentialRampToValueAtTime(0.2, now + 0.012);
+    master.gain.exponentialRampToValueAtTime(0.0008, now + 2.4);
+    master.connect(this.audioCtx.destination);
+
+    // Metallic bell partials (fundamental + minor overtone + shimmer harmonic)
+    const partials = [
+      { ratio: 1, gain: 0.7, decay: 2.3 },
+      { ratio: 2, gain: 0.28, decay: 1.5 },
+      { ratio: 2.756, gain: 0.14, decay: 0.9 },
+    ];
+
+    for (const part of partials) {
+      const osc = this.audioCtx.createOscillator();
+      const g = this.audioCtx.createGain();
+      osc.type = part.ratio === 1 ? "sine" : "triangle";
+      osc.frequency.setValueAtTime(freq * part.ratio, now);
+      g.gain.setValueAtTime(part.gain, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + part.decay);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(now);
+      osc.stop(now + part.decay + 0.05);
+    }
   }
 
   /**
@@ -371,8 +457,21 @@ class GameEngine {
       return;
     }
 
-    if (this.state === GAME_STATE.RUNNING && key === " " && !event.repeat) {
+    if (this.state === GAME_STATE.RUNNING && (key === " " || key === "e") && !event.repeat) {
       this.triggerChimeStrike();
+      const nearest = this.getNearestBellToPlayer(this.config.PLAYER.INTERACT_RADIUS);
+      if (nearest) {
+        this.strikeBell(nearest);
+      }
+    }
+
+    // Number keys 1-7 directly ring the corresponding carillon bell
+    if (this.state === GAME_STATE.RUNNING && !event.repeat && key >= "1" && key <= "7") {
+      const bellIndex = Number(key) - 1;
+      if (this.bells[bellIndex]) {
+        this.triggerChimeStrike();
+        this.strikeBell(this.bells[bellIndex]);
+      }
     }
 
     this.keys.add(key);
@@ -383,13 +482,104 @@ class GameEngine {
   }
 
   /**
-   * Converts a pointer event to logical 1280 × 720 canvas coordinates.
+   * Converts a pointer event to logical 1280 × 720 canvas coordinates (unclamped).
+   */
+  getPointerRawLogicalPos(event) {
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: ((event.clientX - rect.left) / Math.max(1, rect.width)) * this.config.LOGICAL_WIDTH,
+      y: ((event.clientY - rect.top) / Math.max(1, rect.height)) * this.config.LOGICAL_HEIGHT,
+    };
+  }
+
+  /**
+   * Converts a pointer event to logical 1280 × 720 canvas coordinates (clamped to play bounds).
    */
   getPointerLogicalPos(event) {
-    const rect = this.canvas.getBoundingClientRect();
-    const x = ((event.clientX - rect.left) / Math.max(1, rect.width)) * this.config.LOGICAL_WIDTH;
-    const y = ((event.clientY - rect.top) / Math.max(1, rect.height)) * this.config.LOGICAL_HEIGHT;
-    return this.clampToPlayBounds(x, y);
+    const raw = this.getPointerRawLogicalPos(event);
+    return this.clampToPlayBounds(raw.x, raw.y);
+  }
+
+  /**
+   * Returns the bell under the given logical coordinates, or null.
+   */
+  getBellAtPoint(x, y) {
+    let hit = null;
+    let bestDist = Infinity;
+    for (const bell of this.bells) {
+      const dist = Math.hypot(x - bell.x, y - (bell.y - 16 * bell.size));
+      if (dist <= bell.radius && dist < bestDist) {
+        bestDist = dist;
+        hit = bell;
+      }
+    }
+    return hit;
+  }
+
+  /**
+   * Returns the closest bell within maxDist of the player, or null.
+   */
+  getNearestBellToPlayer(maxDist) {
+    let closest = null;
+    let bestDist = maxDist;
+    for (const bell of this.bells) {
+      const dist = Math.hypot(this.player.x - bell.x, this.player.y - (bell.y + 8));
+      if (dist <= bestDist) {
+        bestDist = dist;
+        closest = bell;
+      }
+    }
+    return closest;
+  }
+
+  /**
+   * Strikes and visually selects a tuned carillon bell.
+   */
+  strikeBell(bell) {
+    for (const b of this.bells) {
+      b.isSelected = b === bell;
+    }
+    this.selectedBell = bell;
+    bell.ringTimer = 1;
+    bell.swingVel += (this.player.x <= bell.x ? 1 : -1) * 6.8;
+
+    this.playBellTone(bell.freq);
+
+    // Expanding soundwave ring around the bell
+    this.chimePulses.push({
+      x: bell.x,
+      y: bell.y - 14 * bell.size,
+      radius: 12 * bell.size,
+      maxRadius: 96 * bell.size,
+      alpha: 0.9,
+      color: bell.ringColor,
+    });
+
+    // Water ripple in the terrace sluice below the bell
+    this.ripples.push({
+      x: bell.x,
+      y: bell.y + 22,
+      radius: 4,
+      maxRadius: 34 * bell.size,
+      speed: 36,
+      alpha: 0.65,
+    });
+
+    // Rising musical note feedback particle
+    this.noteParticles.push({
+      x: bell.x + randRange(-8, 8),
+      y: bell.y - 42 * bell.size,
+      vy: -38,
+      text: `♪ ${bell.note}`,
+      color: bell.ringColor,
+      alpha: 1,
+      life: 1.25,
+      maxLife: 1.25,
+    });
+
+    // Gentle score feedback
+    this.score += 10 * this.combo;
+    this.updateHUD();
   }
 
   /**
@@ -406,15 +596,39 @@ class GameEngine {
 
   handlePointerDown(event) {
     if (this.state !== GAME_STATE.RUNNING || event.button !== 0) return;
+
+    const raw = this.getPointerRawLogicalPos(event);
+    const hitBell = this.getBellAtPoint(raw.x, raw.y);
+
+    if (hitBell) {
+      this.strikeBell(hitBell);
+      this.setPlayerTarget(hitBell.x, hitBell.y + 26);
+      this.triggerChimeStrike();
+      return;
+    }
+
     this.isPointerDragging = true;
-    const pos = this.getPointerLogicalPos(event);
+    const pos = this.clampToPlayBounds(raw.x, raw.y);
     this.setPlayerTarget(pos.x, pos.y);
     this.triggerChimeStrike();
   }
 
   handlePointerMove(event) {
-    if (this.state !== GAME_STATE.RUNNING || !this.isPointerDragging) return;
-    const pos = this.getPointerLogicalPos(event);
+    if (this.state !== GAME_STATE.RUNNING) {
+      this.canvas.style.cursor = "default";
+      return;
+    }
+
+    const raw = this.getPointerRawLogicalPos(event);
+    const hitBell = this.getBellAtPoint(raw.x, raw.y);
+    this.hoveredBell = hitBell;
+    for (const b of this.bells) {
+      b.isHovered = b === hitBell;
+    }
+    this.canvas.style.cursor = hitBell ? "pointer" : "default";
+
+    if (!this.isPointerDragging) return;
+    const pos = this.clampToPlayBounds(raw.x, raw.y);
     this.setPlayerTarget(pos.x, pos.y);
   }
 
@@ -532,8 +746,13 @@ class GameEngine {
     this.keys.clear();
     this.isPointerDragging = false;
     this.player = this.createPlayer();
+    this.bells = this.createBells();
+    this.hoveredBell = null;
+    this.selectedBell = null;
+    this.noteParticles = [];
     this.clickIndicator = null;
     this.chimePulses = [];
+    this.canvas.style.cursor = "default";
     this.setState(GAME_STATE.READY);
   }
 
@@ -669,6 +888,40 @@ class GameEngine {
         this.chimePulses.splice(i, 1);
       }
     }
+
+    // Update carillon bells (proximity highlight, swing physics, ring glow)
+    const nearestBell =
+      this.state === GAME_STATE.RUNNING
+        ? this.getNearestBellToPlayer(this.config.PLAYER.INTERACT_RADIUS)
+        : null;
+
+    for (const bell of this.bells) {
+      bell.isNearPlayer = bell === nearestBell;
+      const targetHighlight =
+        bell.isHovered || bell.isNearPlayer || bell.ringTimer > 0.15 ? 1 : 0;
+      bell.highlight += (targetHighlight - bell.highlight) * Math.min(1, 10 * dt);
+
+      if (bell.ringTimer > 0) {
+        bell.ringTimer = Math.max(0, bell.ringTimer - dt * 1.15);
+      }
+
+      // Damped harmonic pendulum swing
+      const spring = -26 * bell.swingAngle;
+      const damping = -3.4 * bell.swingVel;
+      bell.swingVel += (spring + damping) * dt;
+      bell.swingAngle += bell.swingVel * dt;
+    }
+
+    // Update rising musical note particles
+    for (let i = this.noteParticles.length - 1; i >= 0; i--) {
+      const n = this.noteParticles[i];
+      n.y += n.vy * dt;
+      n.life -= dt;
+      n.alpha = Math.max(0, n.life / n.maxLife);
+      if (n.life <= 0) {
+        this.noteParticles.splice(i, 1);
+      }
+    }
   }
 
   /**
@@ -779,13 +1032,159 @@ class GameEngine {
     this.drawCarillonPavilion(ctx);
     this.drawPaddyTerraces(ctx);
     this.drawRipples(ctx);
+    this.drawBells(ctx);
     this.drawClickIndicator(ctx);
     this.drawPlayer(ctx);
     this.drawChimePulses(ctx);
+    this.drawNoteParticles(ctx);
     this.drawMistBand(ctx, 455, 85, 0.06);
     this.drawLanterns(ctx);
     this.drawForegroundFoliage(ctx);
     this.drawRain(ctx);
+  }
+
+  /**
+   * Draws all tuned terrace-sluice carillon bells, arches, highlights, and labels.
+   */
+  drawBells(ctx) {
+    for (const bell of this.bells) {
+      const s = bell.size;
+      const archW = 28 * s;
+      const archH = 44 * s;
+      const glowStrength = Math.max(bell.highlight * 0.55, bell.ringTimer);
+
+      ctx.save();
+      ctx.translate(bell.x, bell.y);
+
+      // Flooded sluice stone base beneath the frame
+      ctx.fillStyle = "rgba(18, 38, 36, 0.72)";
+      ctx.beginPath();
+      ctx.ellipse(0, 12, archW * 0.9, 6.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Highlight halo when hovered, near player, or struck
+      if (glowStrength > 0.02) {
+        const halo = ctx.createRadialGradient(0, -18 * s, 4, 0, -18 * s, 44 * s);
+        halo.addColorStop(0, bell.ringColor);
+        halo.addColorStop(1, "rgba(246, 223, 159, 0)");
+        ctx.save();
+        ctx.globalAlpha = glowStrength * 0.52;
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(0, -18 * s, 44 * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Timber/bamboo sluice arch frame
+      ctx.strokeStyle = glowStrength > 0.2 ? "#6e522d" : "#2d251b";
+      ctx.lineWidth = 4.5 * s;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-archW, 10);
+      ctx.lineTo(-archW, -archH + 10);
+      ctx.moveTo(archW, 10);
+      ctx.lineTo(archW, -archH + 10);
+      ctx.stroke();
+
+      // Crossbeam with subtle curved ends
+      ctx.strokeStyle = glowStrength > 0.2 ? "#9c7433" : "#3a2e1e";
+      ctx.lineWidth = 5 * s;
+      ctx.beginPath();
+      ctx.moveTo(-archW - 8 * s, -archH + 10);
+      ctx.quadraticCurveTo(0, -archH + 2, archW + 8 * s, -archH + 10);
+      ctx.stroke();
+
+      // Swinging tuned bronze bell
+      ctx.save();
+      ctx.translate(0, -archH + 10);
+      ctx.rotate(bell.swingAngle);
+
+      // Suspension cord
+      ctx.strokeStyle = "#d9be82";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, 10 * s);
+      ctx.stroke();
+
+      // Bell body
+      const topY = 9 * s;
+      const bellH = 26 * s;
+      const halfTop = 8 * s;
+      const halfBot = 17 * s;
+
+      const bodyGrad = ctx.createLinearGradient(-halfBot, topY, halfBot, topY);
+      bodyGrad.addColorStop(0, bell.colorBottom);
+      bodyGrad.addColorStop(0.38, bell.colorTop);
+      bodyGrad.addColorStop(0.75, bell.colorBottom);
+      bodyGrad.addColorStop(1, "#3d2a14");
+
+      ctx.fillStyle = bodyGrad;
+      if (bell.ringTimer > 0.05) {
+        ctx.shadowColor = bell.ringColor;
+        ctx.shadowBlur = 18 * bell.ringTimer;
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(-halfTop, topY);
+      ctx.quadraticCurveTo(-halfTop * 1.15, topY + bellH * 0.55, -halfBot, topY + bellH);
+      ctx.lineTo(halfBot, topY + bellH);
+      ctx.quadraticCurveTo(halfTop * 1.15, topY + bellH * 0.55, halfTop, topY);
+      ctx.closePath();
+      ctx.fill();
+
+      // Rim highlight band
+      ctx.strokeStyle = bell.isSelected || bell.ringTimer > 0.1 ? "#ffffff" : bell.ringColor;
+      ctx.lineWidth = (bell.isSelected ? 2.4 : 1.5) * s;
+      ctx.beginPath();
+      ctx.moveTo(-halfBot + 1, topY + bellH - 1);
+      ctx.lineTo(halfBot - 1, topY + bellH - 1);
+      ctx.stroke();
+
+      // Clapper sphere peeking below the rim
+      ctx.fillStyle = bell.ringColor;
+      ctx.beginPath();
+      ctx.arc(0, topY + bellH + 2.5 * s, 3.2 * s, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+
+      // Key & note badge when running
+      if (this.state === GAME_STATE.RUNNING) {
+        const badgeAlpha = 0.42 + bell.highlight * 0.58;
+        ctx.globalAlpha = badgeAlpha;
+        ctx.fillStyle = bell.isSelected ? bell.ringColor : "rgba(9, 24, 30, 0.78)";
+        ctx.beginPath();
+        ctx.roundRect(-22, 16, 44, 18, 9);
+        ctx.fill();
+        ctx.strokeStyle = bell.ringColor;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = bell.isSelected ? "#132220" : bell.ringColor;
+        ctx.font = '700 10.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`${bell.key} · ${bell.note}`, 0, 25);
+        ctx.globalAlpha = 1;
+      }
+
+      ctx.restore();
+    }
+  }
+
+  drawNoteParticles(ctx) {
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const n of this.noteParticles) {
+      ctx.globalAlpha = n.alpha;
+      ctx.fillStyle = n.color;
+      ctx.font = '700 15px Georgia, "Palatino Linotype", serif';
+      ctx.fillText(n.text, n.x, n.y);
+    }
+    ctx.restore();
   }
 
   drawClickIndicator(ctx) {
@@ -803,7 +1202,8 @@ class GameEngine {
   drawChimePulses(ctx) {
     for (const pulse of this.chimePulses) {
       ctx.save();
-      ctx.strokeStyle = `rgba(255, 228, 152, ${pulse.alpha.toFixed(3)})`;
+      ctx.globalAlpha = Math.max(0, pulse.alpha);
+      ctx.strokeStyle = pulse.color || "#ffe498";
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(pulse.x, pulse.y, pulse.radius, 0, Math.PI * 2);
