@@ -186,6 +186,7 @@ class GameEngine {
     this.chordFeedback = null;
     this.puzzleFlashAlpha = 0;
     this.gates = this.createGates();
+    this.gears = this.createGears();
     this.noteParticles = [];
 
     // Harmonic chord puzzle state
@@ -197,6 +198,9 @@ class GameEngine {
 
     // Acoustic sluice gates connected to each chord puzzle
     this.gates = this.createGates();
+
+    // Mechanical interlocking gear chain connecting the acoustic gates
+    this.gears = this.createGears();
 
     this.audioCtx = null;
     this.soundEnabled = true;
@@ -773,6 +777,40 @@ class GameEngine {
   }
 
   /**
+   * Creates interlocking bronze sluice gears linked to the acoustic gates.
+   */
+  createGears() {
+    const radii = [22, 18, 22, 18, 22];
+    const teeth = [10, 8, 10, 8, 10];
+    return this.gates.map((gate, i) => ({
+      id: `gear-${i + 1}`,
+      gateIndex: i,
+      x: gate.x,
+      y: gate.y + 18,
+      radius: radii[i],
+      teeth: teeth[i],
+      angle: i * 0.35,
+      angularVel: 0,
+      direction: i % 2 === 0 ? 1 : -1,
+      isPowered: false,
+      pulse: 0,
+    }));
+  }
+
+  /**
+   * Applies a rotational momentum impulse to a gear and ripples into neighbors.
+   */
+  impulseGear(index, amount) {
+    const gear = this.gears[index];
+    if (!gear) return;
+    gear.angularVel += gear.direction * amount;
+    gear.pulse = 1;
+    // Slight immediate ripple to adjacent gears
+    if (this.gears[index - 1]) this.gears[index - 1].angularVel += this.gears[index - 1].direction * amount * 0.55;
+    if (this.gears[index + 1]) this.gears[index + 1].angularVel += this.gears[index + 1].direction * amount * 0.55;
+  }
+
+  /**
    * Returns the current target harmonic chord definition.
    */
   getActiveChord() {
@@ -802,6 +840,7 @@ class GameEngine {
     if (chord.notes.includes(bell.note)) {
       if (!this.chordBuffer.includes(bell.note)) {
         this.chordBuffer.push(bell.note);
+        this.impulseGear(this.activeChordIndex, 2.2);
         this.showChordFeedback(
           `${bell.note} resonates (${this.chordBuffer.length}/${chord.notes.length})`,
           "progress"
@@ -816,6 +855,10 @@ class GameEngine {
         if (newlyUnlocked) {
           gate.unlocked = true;
           gate.glowPulse = 1;
+          if (this.gears[solvedIndex]) {
+            this.gears[solvedIndex].isPowered = true;
+            this.impulseGear(solvedIndex, 4.8);
+          }
         }
 
         this.chordsSolved += 1;
@@ -1037,6 +1080,7 @@ class GameEngine {
     this.chordFeedback = null;
     this.puzzleFlashAlpha = 0;
     this.gates = this.createGates();
+    this.gears = this.createGears();
     this.noteParticles = [];
     this.clickIndicator = null;
     this.chimePulses = [];
@@ -1230,6 +1274,34 @@ class GameEngine {
         gate.glowPulse = Math.max(0, gate.glowPulse - dt * 0.7);
       }
     }
+
+    // Update mechanical interlocking gear momentum transfer
+    for (let i = 0; i < this.gears.length; i++) {
+      const gear = this.gears[i];
+      if (gear.isPowered) {
+        // Flowing sluice water sustains gentle continuous rotation
+        const targetVel = gear.direction * 1.15;
+        gear.angularVel += (targetVel - gear.angularVel) * Math.min(1, 2.4 * dt);
+      } else {
+        // Natural bronze friction damping when unpowered
+        gear.angularVel *= Math.pow(0.18, dt);
+      }
+      if (gear.pulse > 0) {
+        gear.pulse = Math.max(0, gear.pulse - dt * 1.4);
+      }
+    }
+    // Transfer rotation between neighboring gears (coupled counter-rotation)
+    for (let i = 0; i < this.gears.length - 1; i++) {
+      const a = this.gears[i];
+      const b = this.gears[i + 1];
+      const ratio = a.radius / b.radius;
+      const transfer = (a.angularVel * -ratio - b.angularVel) * Math.min(1, 2.2 * dt);
+      b.angularVel += transfer * 0.35;
+      a.angularVel -= transfer * 0.15;
+    }
+    for (const gear of this.gears) {
+      gear.angle += gear.angularVel * dt;
+    }
   }
 
   /**
@@ -1339,6 +1411,7 @@ class GameEngine {
     this.drawMistBand(ctx, 290, 95, 0.09);
     this.drawCarillonPavilion(ctx);
     this.drawAcousticGates(ctx);
+    this.drawGears(ctx);
     this.drawPaddyTerraces(ctx);
     this.drawRipples(ctx);
     this.drawBells(ctx);
@@ -1439,6 +1512,97 @@ class GameEngine {
         ctx.fillStyle = gate.unlocked ? "#7ae8d6" : isCurrent ? "#f6df9f" : "rgba(214,234,236,0.55)";
         ctx.fillText(gate.unlocked ? "OPEN" : gate.label.toUpperCase(), 0, -h - 18);
       }
+
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Renders the interlocking bronze sluice gears and connecting drive chains.
+   */
+  drawGears(ctx) {
+    // Connecting brass drive lines between neighboring gears
+    ctx.save();
+    for (let i = 0; i < this.gears.length - 1; i++) {
+      const a = this.gears[i];
+      const b = this.gears[i + 1];
+      const active = a.isPowered || b.isPowered || Math.abs(a.angularVel) > 0.25 || Math.abs(b.angularVel) > 0.25;
+      ctx.strokeStyle = active ? "rgba(240, 207, 132, 0.52)" : "rgba(120, 108, 84, 0.35)";
+      ctx.lineWidth = active ? 2 : 1.4;
+      ctx.setLineDash(active ? [] : [4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Draw each rotating toothed gear
+    for (const gear of this.gears) {
+      const r = gear.radius;
+      const teeth = gear.teeth;
+      const toothDepth = 5;
+      const lit = gear.isPowered || gear.pulse > 0.08;
+
+      ctx.save();
+      ctx.translate(gear.x, gear.y);
+
+      // Subtle glow when energized
+      if (lit) {
+        const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, r + 14);
+        glow.addColorStop(0, gear.isPowered ? "rgba(122, 232, 214, 0.38)" : "rgba(246, 223, 159, 0.45)");
+        glow.addColorStop(1, "rgba(122, 232, 214, 0)");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.rotate(gear.angle);
+
+      // Outer toothed wheel
+      ctx.fillStyle = gear.isPowered ? "#c9a45c" : "#5e4d32";
+      ctx.strokeStyle = gear.isPowered ? "#f6df9f" : "#2f2618";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let i = 0; i < teeth; i++) {
+        const step = (Math.PI * 2) / teeth;
+        const a0 = i * step;
+        const a1 = a0 + step * 0.25;
+        const a2 = a0 + step * 0.5;
+        const a3 = a0 + step * 0.75;
+        if (i === 0) ctx.moveTo(Math.cos(a0) * r, Math.sin(a0) * r);
+        else ctx.lineTo(Math.cos(a0) * r, Math.sin(a0) * r);
+        ctx.lineTo(Math.cos(a1) * (r + toothDepth), Math.sin(a1) * (r + toothDepth));
+        ctx.lineTo(Math.cos(a2) * (r + toothDepth), Math.sin(a2) * (r + toothDepth));
+        ctx.lineTo(Math.cos(a3) * r, Math.sin(a3) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner cutout spokes
+      ctx.fillStyle = "#162d2a";
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = gear.isPowered ? "#f0cf84" : "#786240";
+      ctx.lineWidth = 2.6;
+      for (let s = 0; s < 4; s++) {
+        const sa = (s * Math.PI) / 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(sa) * r * 0.62, Math.sin(sa) * r * 0.62);
+        ctx.stroke();
+      }
+
+      // Center axle rivet
+      ctx.fillStyle = gear.isPowered ? "#7ae8d6" : "#b89652";
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+      ctx.fill();
 
       ctx.restore();
     }
