@@ -194,6 +194,8 @@ class GameEngine {
     this.gates = this.createGates();
     this.gears = this.createGears();
     this.levelCompleted = false;
+    this.victoryParticles = [];
+    this.victoryBannerAlpha = 0;
     this.tutorial = this.createTutorial();
     this.noteParticles = [];
 
@@ -210,6 +212,8 @@ class GameEngine {
     // Mechanical interlocking gear chain connecting the acoustic gates
     this.gears = this.createGears();
     this.levelCompleted = false;
+    this.victoryParticles = [];
+    this.victoryBannerAlpha = 0;
 
     // Natural guided tutorial state
     this.tutorial = this.createTutorial();
@@ -891,6 +895,39 @@ class GameEngine {
   }
 
   /**
+   * Triggers Level 1 completion state, victory particles, and celebratory arpeggio.
+   */
+  triggerVictory() {
+    this.levelCompleted = true;
+    this.victoryBannerAlpha = 0;
+    this.showChordFeedback("✦ Level 1 Complete — Sanctuary in Harmony!", "match");
+
+    // Spawn rising golden chime-spark particles across the terraces
+    const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h } = this.config;
+    this.victoryParticles = Array.from({ length: 42 }, () => ({
+      x: randRange(120, w - 120),
+      y: randRange(h * 0.48, h * 0.92),
+      vx: randRange(-18, 18),
+      vy: randRange(-65, -28),
+      radius: randRange(2.2, 5),
+      color: Math.random() > 0.45 ? "#f6df9f" : "#7ae8d6",
+      alpha: randRange(0.65, 1),
+      phase: randRange(0, Math.PI * 2),
+    }));
+
+    // Celebratory ascending carillon flourish
+    if (this.soundEnabled) {
+      this.bells.forEach((bell, i) => {
+        window.setTimeout(() => {
+          if (this.soundEnabled && this.state === GAME_STATE.RUNNING) {
+            this.playBellTone(bell.freq);
+          }
+        }, 120 + i * 95);
+      });
+    }
+  }
+
+  /**
    * Returns the current target harmonic chord definition.
    */
   getActiveChord() {
@@ -956,8 +993,7 @@ class GameEngine {
 
         const allUnlocked = this.gates.every((g) => g.unlocked);
         if (allUnlocked && newlyUnlocked) {
-          this.levelCompleted = true;
-          this.showChordFeedback(`✦ Level 1 Complete — Sanctuary in Harmony!`, "match");
+          this.triggerVictory();
         } else if (newlyUnlocked) {
           this.showChordFeedback(`✦ ${chord.name} — ${gate.label} Unlocked!`, "match");
         } else {
@@ -1170,6 +1206,8 @@ class GameEngine {
     this.gates = this.createGates();
     this.gears = this.createGears();
     this.levelCompleted = false;
+    this.victoryParticles = [];
+    this.victoryBannerAlpha = 0;
     this.tutorial = this.createTutorial();
     this.noteParticles = [];
     this.clickIndicator = null;
@@ -1400,6 +1438,19 @@ class GameEngine {
         this.tutorial.active = false;
       }
     }
+
+    // Update victory celebration particles & banner fade-in
+    if (this.levelCompleted) {
+      this.victoryBannerAlpha = Math.min(1, this.victoryBannerAlpha + dt * 1.4);
+      for (const vp of this.victoryParticles) {
+        vp.x += (vp.vx + Math.sin(this.elapsedTime * 2 + vp.phase) * 14) * dt;
+        vp.y += vp.vy * dt;
+        if (vp.y < 110) {
+          vp.y = this.config.LOGICAL_HEIGHT - 40;
+          vp.x = randRange(120, this.config.LOGICAL_WIDTH - 120);
+        }
+      }
+    }
   }
 
   /**
@@ -1535,6 +1586,64 @@ class GameEngine {
     this.drawLevelObjective(ctx);
     this.drawTutorialCard(ctx);
     this.drawStruckSequence(ctx);
+    this.drawVictoryCelebration(ctx);
+  }
+
+  /**
+   * Renders rising victory chime-sparks and the Level 1 Complete celebration card.
+   */
+  drawVictoryCelebration(ctx) {
+    if (!this.levelCompleted || this.state !== GAME_STATE.RUNNING) return;
+
+    // Rising golden & teal firefly sparks
+    ctx.save();
+    for (const vp of this.victoryParticles) {
+      const shimmer = 0.65 + 0.35 * Math.sin(this.elapsedTime * 4 + vp.phase);
+      ctx.globalAlpha = vp.alpha * shimmer;
+      ctx.fillStyle = vp.color;
+      ctx.shadowColor = vp.color;
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.arc(vp.x, vp.y, vp.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Subtle victory banner
+    const { LOGICAL_WIDTH: w } = this.config;
+    const cardW = 340;
+    const cardH = 88;
+    const x = (w - cardW) / 2;
+    const y = 178;
+
+    ctx.save();
+    ctx.globalAlpha = this.victoryBannerAlpha;
+    ctx.fillStyle = "rgba(9, 24, 30, 0.78)";
+    ctx.strokeStyle = "#f0cf84";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(x, y, cardW, cardH, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#f6df9f";
+    ctx.font = '700 20px Georgia, "Palatino Linotype", serif';
+    ctx.fillText("✦ Level 1 Complete ✦", w / 2, y + 28);
+
+    ctx.fillStyle = "#e8f4f6";
+    ctx.font = '600 12.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(
+      `Score: ${this.score}   •   Chords: ${this.chordsSolved}   •   Harmony: ${Math.round(this.harmony)}%`,
+      w / 2,
+      y + 53
+    );
+
+    ctx.fillStyle = "rgba(122, 232, 214, 0.85)";
+    ctx.font = '500 10.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText("Continue ringing freely or return to Menu to replay.", w / 2, y + 73);
+    ctx.restore();
   }
 
   /**
