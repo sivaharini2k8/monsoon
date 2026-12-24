@@ -185,6 +185,7 @@ class GameEngine {
     this.chordsSolved = 0;
     this.chordFeedback = null;
     this.puzzleFlashAlpha = 0;
+    this.gates = this.createGates();
     this.noteParticles = [];
 
     // Harmonic chord puzzle state
@@ -193,6 +194,9 @@ class GameEngine {
     this.chordsSolved = 0;
     this.chordFeedback = null;
     this.puzzleFlashAlpha = 0;
+
+    // Acoustic sluice gates connected to each chord puzzle
+    this.gates = this.createGates();
 
     this.audioCtx = null;
     this.soundEnabled = true;
@@ -748,6 +752,27 @@ class GameEngine {
   }
 
   /**
+   * Creates multiple acoustic sluice gates linked 1-to-1 with the harmonic chord puzzles.
+   */
+  createGates() {
+    const startX = 330;
+    const spacing = 185;
+    return this.config.CHORDS.map((chord, index) => ({
+      id: `gate-${index + 1}`,
+      chordIndex: index,
+      chordName: chord.name,
+      label: `Gate ${index + 1}`,
+      x: startX + index * spacing,
+      y: 382 + Math.sin((index / 4) * Math.PI) * -10,
+      width: 58,
+      height: 52,
+      unlocked: false,
+      openProgress: 0, // 0 = closed, 1 = fully open
+      glowPulse: 0,
+    }));
+  }
+
+  /**
    * Returns the current target harmonic chord definition.
    */
   getActiveChord() {
@@ -785,13 +810,28 @@ class GameEngine {
 
       // Check if all required notes of the chord have been struck
       if (this.chordBuffer.length === chord.notes.length) {
+        const solvedIndex = this.activeChordIndex;
+        const gate = this.gates[solvedIndex];
+        const newlyUnlocked = gate && !gate.unlocked;
+        if (newlyUnlocked) {
+          gate.unlocked = true;
+          gate.glowPulse = 1;
+        }
+
         this.chordsSolved += 1;
         this.combo = Math.min(8, this.combo + 1);
         this.harmony = Math.min(100, this.harmony + 15);
         this.score += 150 * this.combo;
         this.puzzleFlashAlpha = 0.28;
 
-        this.showChordFeedback(`✦ ${chord.name} — Harmony Restored!`, "match");
+        const allUnlocked = this.gates.every((g) => g.unlocked);
+        if (allUnlocked && newlyUnlocked) {
+          this.showChordFeedback(`✦ All Acoustic Gates Unlocked — Sanctuary in Harmony!`, "match");
+        } else if (newlyUnlocked) {
+          this.showChordFeedback(`✦ ${chord.name} — ${gate.label} Unlocked!`, "match");
+        } else {
+          this.showChordFeedback(`✦ ${chord.name} — Harmony Restored!`, "match");
+        }
 
         // Play celebratory chord arpeggio echo
         chord.notes.forEach((noteName, i) => {
@@ -996,6 +1036,7 @@ class GameEngine {
     this.chordsSolved = 0;
     this.chordFeedback = null;
     this.puzzleFlashAlpha = 0;
+    this.gates = this.createGates();
     this.noteParticles = [];
     this.clickIndicator = null;
     this.chimePulses = [];
@@ -1180,6 +1221,15 @@ class GameEngine {
     if (this.puzzleFlashAlpha > 0) {
       this.puzzleFlashAlpha = Math.max(0, this.puzzleFlashAlpha - dt * 0.6);
     }
+
+    // Animate acoustic sluice gates opening
+    for (const gate of this.gates) {
+      const targetOpen = gate.unlocked ? 1 : 0;
+      gate.openProgress += (targetOpen - gate.openProgress) * Math.min(1, 3.2 * dt);
+      if (gate.glowPulse > 0) {
+        gate.glowPulse = Math.max(0, gate.glowPulse - dt * 0.7);
+      }
+    }
   }
 
   /**
@@ -1288,6 +1338,7 @@ class GameEngine {
     this.drawMountains(ctx);
     this.drawMistBand(ctx, 290, 95, 0.09);
     this.drawCarillonPavilion(ctx);
+    this.drawAcousticGates(ctx);
     this.drawPaddyTerraces(ctx);
     this.drawRipples(ctx);
     this.drawBells(ctx);
@@ -1305,6 +1356,92 @@ class GameEngine {
     }
     this.drawChordPuzzle(ctx);
     this.drawStruckSequence(ctx);
+  }
+
+  /**
+   * Renders the acoustic sluice gates along the upper paddy ridge with opening animations.
+   */
+  drawAcousticGates(ctx) {
+    for (const gate of this.gates) {
+      const halfW = gate.width / 2;
+      const h = gate.height;
+      const slide = gate.openProgress * (halfW - 6);
+      const isCurrent = gate.chordIndex === this.activeChordIndex % this.config.CHORDS.length;
+
+      ctx.save();
+      ctx.translate(gate.x, gate.y);
+
+      // Soft warm glow when unlocked or actively targeted
+      if (gate.unlocked || isCurrent) {
+        const glowAlpha = gate.unlocked ? 0.34 + gate.glowPulse * 0.4 : 0.16 + 0.08 * Math.sin(this.elapsedTime * 3);
+        const halo = ctx.createRadialGradient(0, -h * 0.45, 4, 0, -h * 0.45, 46);
+        halo.addColorStop(0, gate.unlocked ? "rgba(122, 232, 214, 0.9)" : "rgba(246, 223, 159, 0.85)");
+        halo.addColorStop(1, "rgba(122, 232, 214, 0)");
+        ctx.save();
+        ctx.globalAlpha = glowAlpha;
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(0, -h * 0.45, 46, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Open turquoise sluice water stream behind doors
+      if (gate.openProgress > 0.05) {
+        const waterGrad = ctx.createLinearGradient(0, -h + 10, 0, 12);
+        waterGrad.addColorStop(0, `rgba(118, 224, 212, ${(0.55 * gate.openProgress).toFixed(2)})`);
+        waterGrad.addColorStop(1, `rgba(74, 158, 156, ${(0.85 * gate.openProgress).toFixed(2)})`);
+        ctx.fillStyle = waterGrad;
+        ctx.fillRect(-halfW + 6, -h + 12, gate.width - 12, h - 2);
+      }
+
+      // Stone/timber arch pillars
+      ctx.fillStyle = gate.unlocked ? "#2b4d49" : "#182825";
+      ctx.fillRect(-halfW - 4, -h, 9, h + 10);
+      ctx.fillRect(halfW - 5, -h, 9, h + 10);
+
+      // Curved lintel roof
+      ctx.strokeStyle = gate.unlocked ? "#f0cf84" : isCurrent ? "#b89652" : "#3b4744";
+      ctx.lineWidth = 5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-halfW - 10, -h + 2);
+      ctx.quadraticCurveTo(0, -h - 14, halfW + 10, -h + 2);
+      ctx.stroke();
+
+      // Sliding twin acoustic doors
+      const doorW = Math.max(4, halfW - 4 - slide);
+      ctx.fillStyle = gate.unlocked ? "#5c4a2e" : "#241d15";
+      ctx.fillRect(-halfW + 4, -h + 10, doorW, h - 6);
+      ctx.fillRect(halfW - 4 - doorW, -h + 10, doorW, h - 6);
+
+      // Bronze lock seal (disappears smoothly as gate opens)
+      if (gate.openProgress < 0.7) {
+        ctx.globalAlpha = 1 - gate.openProgress / 0.7;
+        ctx.fillStyle = isCurrent ? "#f6df9f" : "#9c7433";
+        ctx.beginPath();
+        ctx.arc(0, -h * 0.45, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
+      // Small status dot at lintel apex
+      ctx.fillStyle = gate.unlocked ? "#7ae8d6" : isCurrent ? "#f6df9f" : "#4b6160";
+      ctx.beginPath();
+      ctx.arc(0, -h - 6, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Compact gate label during gameplay
+      if (this.state === GAME_STATE.RUNNING) {
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = '700 9.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+        ctx.fillStyle = gate.unlocked ? "#7ae8d6" : isCurrent ? "#f6df9f" : "rgba(214,234,236,0.55)";
+        ctx.fillText(gate.unlocked ? "OPEN" : gate.label.toUpperCase(), 0, -h - 18);
+      }
+
+      ctx.restore();
+    }
   }
 
   /**
