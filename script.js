@@ -49,10 +49,55 @@ const GAME_CONFIG = Object.freeze({
     { name: "E Minor 7",   subtitle: "Storm Horizon",   notes: ["E4", "B4", "D5", "E5"] },
   ]),
   LEVEL_1: Object.freeze({
+    NUMBER: 1,
     TITLE: "Level 1",
     NAME: "Hillside Paddy Sluice",
     OBJECTIVE: "Unlock all 5 acoustic gates",
     WATER_CALM_SCALE: 0.72,
+    MISS_PENALTY: 10,
+    BELLS: Object.freeze([
+      { id: "bell-1", note: "D4",  freq: 293.66, x: 185, y: 452, size: 1.24, key: "1", top: "#f2d28b", bottom: "#8c5c28", ring: "#f6df9f" },
+      { id: "bell-2", note: "E4",  freq: 329.63, x: 342, y: 506, size: 1.15, key: "2", top: "#e8c47e", bottom: "#7d5426", ring: "#f0d08a" },
+      { id: "bell-3", note: "F#4", freq: 369.99, x: 492, y: 432, size: 1.08, key: "3", top: "#d9c98c", bottom: "#5f6435", ring: "#e5dca0" },
+      { id: "bell-4", note: "A4",  freq: 440.00, x: 642, y: 572, size: 1.02, key: "4", top: "#f6df9f", bottom: "#9c7433", ring: "#ffe6a6" },
+      { id: "bell-5", note: "B4",  freq: 493.88, x: 794, y: 472, size: 0.96, key: "5", top: "#d8e0b8", bottom: "#5c7056", ring: "#e4edd0" },
+      { id: "bell-6", note: "D5",  freq: 587.33, x: 948, y: 540, size: 0.90, key: "6", top: "#cbe0dc", bottom: "#4e7473", ring: "#d9efeb" },
+      { id: "bell-7", note: "E5",  freq: 659.25, x: 1098, y: 468, size: 0.84, key: "7", top: "#e8f2f0", bottom: "#63858a", ring: "#f2fbf9" },
+    ]),
+    CHORDS: Object.freeze([
+      { name: "D Major",     subtitle: "Morning Mist",    notes: ["D4", "F#4", "A4"] },
+      { name: "B Minor",     subtitle: "Terrace Shade",   notes: ["F#4", "B4", "D5"] },
+      { name: "E Suspended", subtitle: "Monsoon Drift",   notes: ["E4", "A4", "B4"] },
+      { name: "D6 Harmony",  subtitle: "Bamboo Sluice",   notes: ["D4", "F#4", "B4"] },
+      { name: "E Minor 7",   subtitle: "Storm Horizon",   notes: ["E4", "B4", "D5", "E5"] },
+    ]),
+  }),
+  LEVEL_2: Object.freeze({
+    NUMBER: 2,
+    TITLE: "Level 2",
+    NAME: "Monsoon Ridge Observatory",
+    OBJECTIVE: "Unlock all 6 acoustic gates",
+    WATER_CALM_SCALE: 1.32,
+    MISS_PENALTY: 14,
+    BELLS: Object.freeze([
+      { id: "l2-bell-1", note: "C4",  freq: 261.63, x: 138, y: 466, size: 1.26, key: "1", top: "#e9c67f", bottom: "#7d4f24", ring: "#f6df9f" },
+      { id: "l2-bell-2", note: "D4",  freq: 293.66, x: 268, y: 552, size: 1.18, key: "2", top: "#dfb978", bottom: "#724b26", ring: "#f2d28b" },
+      { id: "l2-bell-3", note: "E4",  freq: 329.63, x: 396, y: 438, size: 1.12, key: "3", top: "#cfd395", bottom: "#586137", ring: "#e2e6ad" },
+      { id: "l2-bell-4", note: "G4",  freq: 392.00, x: 526, y: 518, size: 1.06, key: "4", top: "#f5d996", bottom: "#946b2c", ring: "#ffe6a6" },
+      { id: "l2-bell-5", note: "A4",  freq: 440.00, x: 646, y: 442, size: 1.00, key: "5", top: "#d6e2c2", bottom: "#556f59", ring: "#e4f0cf" },
+      { id: "l2-bell-6", note: "B4",  freq: 493.88, x: 772, y: 576, size: 0.96, key: "6", top: "#b8dcd8", bottom: "#426c6c", ring: "#d2f0ec" },
+      { id: "l2-bell-7", note: "D5",  freq: 587.33, x: 896, y: 462, size: 0.90, key: "7", top: "#c2d8f0", bottom: "#486485", ring: "#d9e9fc" },
+      { id: "l2-bell-8", note: "E5",  freq: 659.25, x: 1022, y: 538, size: 0.85, key: "8", top: "#dcd2f2", bottom: "#5c4d7a", ring: "#ede6fc" },
+      { id: "l2-bell-9", note: "G5",  freq: 783.99, x: 1146, y: 446, size: 0.80, key: "9", top: "#f0f7f6", bottom: "#63858a", ring: "#ffffff" },
+    ]),
+    CHORDS: Object.freeze([
+      { name: "C Major 7",   subtitle: "Dusk Basin",      notes: ["C4", "E4", "G4", "B4"] },
+      { name: "A Minor 9",   subtitle: "Upper Sluice",    notes: ["A4", "E4", "G4", "B4"] },
+      { name: "G6 Terrace",  subtitle: "Cascade Node",    notes: ["G4", "B4", "D5", "E5"] },
+      { name: "D9 Drift",    subtitle: "Thunder Arch",    notes: ["D4", "A4", "E5", "G4"] },
+      { name: "E Minor 9",   subtitle: "Night Monsoon",   notes: ["E4", "B4", "D5", "G5"] },
+      { name: "Grand Carillon", subtitle: "Ridge Finale", notes: ["C4", "G4", "B4", "D5", "G5"] },
+    ]),
   }),
   STORAGE_KEY: "monsoon_carillon_progress_v1",
   COLORS: Object.freeze({
@@ -249,10 +294,18 @@ class GameEngine {
   }
 
   /**
-   * Creates the tuned terrace-sluice carillon bell objects.
+   * Returns the active level configuration object (Level 1 or Level 2).
+   */
+  getLevelConfig() {
+    return this.currentLevel === 2 ? this.config.LEVEL_2 : this.config.LEVEL_1;
+  }
+
+  /**
+   * Creates the tuned terrace-sluice carillon bell objects for the active level.
    */
   createBells() {
-    return this.config.BELL_SCALE.map((def, index) => ({
+    const scale = this.currentLevel === 2 ? this.config.LEVEL_2.BELLS : this.config.LEVEL_1.BELLS;
+    return scale.map((def, index) => ({
       index,
       id: def.id,
       note: def.note,
@@ -667,10 +720,11 @@ class GameEngine {
   }
 
   /**
-   * Resets Level 1 state and starts a fresh replay.
+   * Loads the specified level cleanly (1 or 2).
    */
-  replayLevel1() {
+  loadLevel(levelNum) {
     this.hideVictoryScreen();
+    this.currentLevel = levelNum === 2 ? 2 : 1;
     this.score = 0;
     this.combo = 1;
     this.harmony = 100;
@@ -680,6 +734,7 @@ class GameEngine {
     this.chordFeedback = null;
     this.puzzleFlashAlpha = 0;
     this.struckSequence = [];
+    this.bells = this.createBells();
     this.gates = this.createGates();
     this.gears = this.createGears();
     this.player = this.createPlayer();
@@ -687,7 +742,9 @@ class GameEngine {
     this.victoryParticles = [];
     this.victoryBannerAlpha = 0;
     this.tutorial = this.createTutorial();
-    this.currentLevel = 1;
+    if (this.currentLevel === 2) {
+      this.tutorial.active = false;
+    }
     this.setState(GAME_STATE.RUNNING);
     if (this.soundEnabled) {
       this.startAmbientRain();
@@ -695,15 +752,19 @@ class GameEngine {
   }
 
   /**
-   * Transitions to Level 2 once unlocked (placeholder ready for Level 2 expansion).
+   * Resets Level 1 state and starts a fresh replay.
+   */
+  replayLevel1() {
+    this.loadLevel(1);
+  }
+
+  /**
+   * Transitions to Level 2 once unlocked.
    */
   continueToLevel2() {
     if (this.progress.unlockedLevel < 2) return;
-    this.hideVictoryScreen();
-    this.currentLevel = 2;
-    this.replayLevel1();
-    this.currentLevel = 2;
-    this.showChordFeedback("✦ Level 2 Unlocked — Coming Soon! Enjoy Free Sanctuary Play.", "match");
+    this.loadLevel(2);
+    this.showChordFeedback("✦ Level 2: Monsoon Ridge Observatory — 9 Bells & 6 Gates!", "match");
   }
 
   /**
@@ -750,8 +811,8 @@ class GameEngine {
       }
     }
 
-    // Number keys 1-7 directly ring the corresponding carillon bell
-    if (this.state === GAME_STATE.RUNNING && !event.repeat && key >= "1" && key <= "7") {
+    // Number keys 1-9 directly ring the corresponding carillon bell
+    if (this.state === GAME_STATE.RUNNING && !event.repeat && key >= "1" && key <= "9") {
       const bellIndex = Number(key) - 1;
       if (this.bells[bellIndex]) {
         this.triggerChimeStrike();
@@ -911,19 +972,22 @@ class GameEngine {
   }
 
   /**
-   * Creates multiple acoustic sluice gates linked 1-to-1 with the harmonic chord puzzles.
+   * Creates multiple acoustic sluice gates linked 1-to-1 with the active level's chords.
    */
   createGates() {
-    const startX = 330;
-    const spacing = 185;
-    return this.config.CHORDS.map((chord, index) => ({
+    const chords = this.getLevelConfig().CHORDS;
+    const count = chords.length;
+    const startX = count > 5 ? 215 : 330;
+    const endX = count > 5 ? 1065 : 1070;
+    const spacing = count > 1 ? (endX - startX) / (count - 1) : 0;
+    return chords.map((chord, index) => ({
       id: `gate-${index + 1}`,
       chordIndex: index,
       chordName: chord.name,
       label: `Gate ${index + 1}`,
       x: startX + index * spacing,
-      y: 382 + Math.sin((index / 4) * Math.PI) * -10,
-      width: 58,
+      y: 382 + Math.sin((index / Math.max(1, count - 1)) * Math.PI) * -10,
+      width: 56,
       height: 52,
       unlocked: false,
       openProgress: 0, // 0 = closed, 1 = fully open
@@ -1062,10 +1126,10 @@ class GameEngine {
   }
 
   /**
-   * Returns the current target harmonic chord definition.
+   * Returns the current target harmonic chord definition for the active level.
    */
   getActiveChord() {
-    const chords = this.config.CHORDS;
+    const chords = this.getLevelConfig().CHORDS;
     return chords[this.activeChordIndex % chords.length];
   }
 
