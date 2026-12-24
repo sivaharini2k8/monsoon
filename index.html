@@ -129,6 +129,42 @@
           </div>
         </div>
       </section>
+
+      <!-- Level 1 Victory Screen -->
+      <section id="victory-overlay" class="overlay overlay-dim" aria-label="Level 1 Complete" role="dialog" aria-modal="true" hidden>
+        <div class="modal-card victory-card">
+          <p class="title-eyebrow">Sanctuary in Harmony</p>
+          <h2 class="modal-title">Level 1 Complete</h2>
+          <p class="modal-subtitle">All acoustic gates along the hillside paddy sluice have opened.</p>
+
+          <div class="victory-stats">
+            <div class="victory-stat">
+              <span class="hud-label">Score</span>
+              <span id="victory-score" class="victory-stat-value">0</span>
+            </div>
+            <div class="victory-stat">
+              <span class="hud-label">Chords Solved</span>
+              <span id="victory-chords" class="victory-stat-value">5</span>
+            </div>
+            <div class="victory-stat">
+              <span class="hud-label">Gates Open</span>
+              <span id="victory-gates" class="victory-stat-value">5 / 5</span>
+            </div>
+            <div class="victory-stat">
+              <span class="hud-label">Harmony</span>
+              <span id="victory-harmony" class="victory-stat-value">100%</span>
+            </div>
+          </div>
+
+          <p id="victory-unlock-note" class="victory-unlock-note">✦ Level 2 Unlocked &amp; Progress Saved</p>
+
+          <div class="modal-actions">
+            <button id="btn-continue-level2" class="btn btn-primary" type="button">Continue to Level 2</button>
+            <button id="btn-replay-level1" class="btn btn-secondary" type="button">Replay Level 1</button>
+            <button id="btn-victory-menu" class="btn btn-secondary" type="button">Main Menu</button>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 

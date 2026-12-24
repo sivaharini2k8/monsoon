@@ -54,6 +54,7 @@ const GAME_CONFIG = Object.freeze({
     OBJECTIVE: "Unlock all 5 acoustic gates",
     WATER_CALM_SCALE: 0.72,
   }),
+  STORAGE_KEY: "monsoon_carillon_progress_v1",
   COLORS: Object.freeze({
     // Sky & atmosphere
     SKY_TOP: "#09171e",
@@ -151,6 +152,15 @@ class GameEngine {
       btnSound: document.getElementById("btn-sound"),
       btnResume: document.getElementById("btn-resume"),
       btnPauseMenu: document.getElementById("btn-pause-menu"),
+      victoryOverlay: document.getElementById("victory-overlay"),
+      victoryScore: document.getElementById("victory-score"),
+      victoryChords: document.getElementById("victory-chords"),
+      victoryGates: document.getElementById("victory-gates"),
+      victoryHarmony: document.getElementById("victory-harmony"),
+      victoryUnlockNote: document.getElementById("victory-unlock-note"),
+      btnContinueLevel2: document.getElementById("btn-continue-level2"),
+      btnReplayLevel1: document.getElementById("btn-replay-level1"),
+      btnVictoryMenu: document.getElementById("btn-victory-menu"),
     };
 
     this.state = GAME_STATE.BOOT;
@@ -217,6 +227,10 @@ class GameEngine {
 
     // Natural guided tutorial state
     this.tutorial = this.createTutorial();
+
+    // Persistent progression (localStorage)
+    this.progress = this.loadProgress();
+    this.currentLevel = 1;
 
     this.audioCtx = null;
     this.soundEnabled = true;
@@ -583,6 +597,113 @@ class GameEngine {
     this.ui.btnResume?.addEventListener("click", () => this.start());
     this.ui.btnMenu?.addEventListener("click", () => this.returnToMenu());
     this.ui.btnPauseMenu?.addEventListener("click", () => this.returnToMenu());
+    this.ui.btnReplayLevel1?.addEventListener("click", () => this.replayLevel1());
+    this.ui.btnVictoryMenu?.addEventListener("click", () => this.returnToMenu());
+    this.ui.btnContinueLevel2?.addEventListener("click", () => this.continueToLevel2());
+  }
+
+  /**
+   * Loads saved game progress from localStorage.
+   */
+  loadProgress() {
+    const fallback = {
+      unlockedLevel: 1,
+      level1Completed: false,
+      level1BestScore: 0,
+    };
+    try {
+      const raw = window.localStorage.getItem(this.config.STORAGE_KEY);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return {
+        unlockedLevel: Number(parsed.unlockedLevel) || 1,
+        level1Completed: Boolean(parsed.level1Completed),
+        level1BestScore: Number(parsed.level1BestScore) || 0,
+      };
+    } catch {
+      return fallback;
+    }
+  }
+
+  /**
+   * Saves game progress to localStorage.
+   */
+  saveProgress() {
+    try {
+      window.localStorage.setItem(
+        this.config.STORAGE_KEY,
+        JSON.stringify(this.progress)
+      );
+    } catch {
+      // Ignore storage quota/privacy errors gracefully
+    }
+  }
+
+  /**
+   * Populates and displays the Level 1 Victory Screen overlay.
+   */
+  showVictoryScreen() {
+    if (!this.ui.victoryOverlay) return;
+    if (this.ui.victoryScore) this.ui.victoryScore.textContent = String(this.score);
+    if (this.ui.victoryChords) this.ui.victoryChords.textContent = String(this.chordsSolved);
+    if (this.ui.victoryGates) {
+      const openCount = this.gates.filter((g) => g.unlocked).length;
+      this.ui.victoryGates.textContent = `${openCount} / ${this.gates.length}`;
+    }
+    if (this.ui.victoryHarmony) {
+      this.ui.victoryHarmony.textContent = `${Math.round(this.harmony)}%`;
+    }
+    if (this.ui.victoryUnlockNote) {
+      this.ui.victoryUnlockNote.textContent =
+        `✦ Level 2 Unlocked  •  Best Score: ${this.progress.level1BestScore}`;
+    }
+    this.ui.victoryOverlay.hidden = false;
+  }
+
+  hideVictoryScreen() {
+    if (this.ui.victoryOverlay) {
+      this.ui.victoryOverlay.hidden = true;
+    }
+  }
+
+  /**
+   * Resets Level 1 state and starts a fresh replay.
+   */
+  replayLevel1() {
+    this.hideVictoryScreen();
+    this.score = 0;
+    this.combo = 1;
+    this.harmony = 100;
+    this.activeChordIndex = 0;
+    this.chordBuffer = [];
+    this.chordsSolved = 0;
+    this.chordFeedback = null;
+    this.puzzleFlashAlpha = 0;
+    this.struckSequence = [];
+    this.gates = this.createGates();
+    this.gears = this.createGears();
+    this.player = this.createPlayer();
+    this.levelCompleted = false;
+    this.victoryParticles = [];
+    this.victoryBannerAlpha = 0;
+    this.tutorial = this.createTutorial();
+    this.currentLevel = 1;
+    this.setState(GAME_STATE.RUNNING);
+    if (this.soundEnabled) {
+      this.startAmbientRain();
+    }
+  }
+
+  /**
+   * Transitions to Level 2 once unlocked (placeholder ready for Level 2 expansion).
+   */
+  continueToLevel2() {
+    if (this.progress.unlockedLevel < 2) return;
+    this.hideVictoryScreen();
+    this.currentLevel = 2;
+    this.replayLevel1();
+    this.currentLevel = 2;
+    this.showChordFeedback("✦ Level 2 Unlocked — Coming Soon! Enjoy Free Sanctuary Play.", "match");
   }
 
   /**
@@ -902,6 +1023,19 @@ class GameEngine {
     this.victoryBannerAlpha = 0;
     this.showChordFeedback("✦ Level 1 Complete — Sanctuary in Harmony!", "match");
 
+    // Persist level unlock & best score to localStorage
+    this.progress.level1Completed = true;
+    this.progress.unlockedLevel = Math.max(this.progress.unlockedLevel, 2);
+    this.progress.level1BestScore = Math.max(this.progress.level1BestScore, this.score);
+    this.saveProgress();
+
+    // Show the dedicated Level 1 Victory Screen after a short celebratory beat
+    window.setTimeout(() => {
+      if (this.levelCompleted && this.state === GAME_STATE.RUNNING) {
+        this.showVictoryScreen();
+      }
+    }, 950);
+
     // Spawn rising golden chime-spark particles across the terraces
     const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h } = this.config;
     this.victoryParticles = Array.from({ length: 42 }, () => ({
@@ -1187,6 +1321,7 @@ class GameEngine {
    * Returns to the title screen.
    */
   returnToMenu() {
+    this.hideVictoryScreen();
     this.score = 0;
     this.combo = 1;
     this.harmony = 100;

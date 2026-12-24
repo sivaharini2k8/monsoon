@@ -502,3 +502,45 @@ body {
   gap: 0.75rem;
   flex-wrap: wrap;
 }
+
+/* Victory Screen */
+.victory-card {
+  width: min(92%, 520px);
+  border-color: rgba(240, 207, 132, 0.5);
+  box-shadow:
+    0 24px 70px rgba(4, 12, 16, 0.78),
+    0 0 38px rgba(224, 184, 104, 0.16);
+}
+
+.victory-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+  margin-bottom: 1rem;
+}
+
+.victory-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 10px;
+  background: rgba(20, 48, 56, 0.52);
+  border: 1px solid rgba(224, 184, 104, 0.24);
+}
+
+.victory-stat-value {
+  font-size: clamp(1.1rem, 2vw, 1.45rem);
+  font-weight: 700;
+  color: var(--brass-light);
+  font-variant-numeric: tabular-nums;
+}
+
+.victory-unlock-note {
+  font-size: clamp(0.76rem, 1.1vw, 0.88rem);
+  color: #7ae8d6;
+  margin-bottom: 1.25rem;
+  letter-spacing: 0.04em;
+}
+
