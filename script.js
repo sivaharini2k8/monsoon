@@ -135,6 +135,7 @@ class GameEngine {
       btnInstructionsOk: document.getElementById("btn-instructions-ok"),
       btnPause: document.getElementById("btn-pause"),
       btnMenu: document.getElementById("btn-menu"),
+      btnSound: document.getElementById("btn-sound"),
       btnResume: document.getElementById("btn-resume"),
       btnPauseMenu: document.getElementById("btn-pause-menu"),
     };
@@ -174,6 +175,9 @@ class GameEngine {
     this.struckSequence = [];
     this.noteParticles = [];
     this.audioCtx = null;
+    this.soundEnabled = true;
+    this.ambientGain = null;
+    this.ambientSource = null;
 
     this.handleResize = this.handleResize.bind(this);
     this.handleKeyDown = this.handleKeyDown.bind(this);
@@ -215,11 +219,12 @@ class GameEngine {
   }
 
   /**
-   * Lazily initializes and plays a synthesized bronze carillon bell tone via Web Audio API.
+   * Lazily creates and resumes the Web Audio context when sound is enabled.
    */
-  playBellTone(freq) {
+  ensureAudioContext() {
+    if (!this.soundEnabled) return null;
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return;
+    if (!AudioContextClass) return null;
 
     if (!this.audioCtx) {
       this.audioCtx = new AudioContextClass();
@@ -227,13 +232,99 @@ class GameEngine {
     if (this.audioCtx.state === "suspended") {
       this.audioCtx.resume().catch(() => {});
     }
+    return this.audioCtx;
+  }
 
+  /**
+   * Toggles all game audio (bell chimes + ambient monsoon rain) ON or OFF.
+   */
+  toggleSound() {
+    this.soundEnabled = !this.soundEnabled;
+
+    if (this.ui.btnSound) {
+      this.ui.btnSound.setAttribute("aria-pressed", String(this.soundEnabled));
+      this.ui.btnSound.innerHTML = this.soundEnabled ? "&#128266;" : "&#128263;";
+      this.ui.btnSound.title = this.soundEnabled ? "Mute Sound (M)" : "Unmute Sound (M)";
+    }
+
+    if (this.soundEnabled) {
+      if (this.state === GAME_STATE.RUNNING) {
+        this.startAmbientRain();
+      }
+    } else {
+      this.stopAmbientRain();
+    }
+  }
+
+  /**
+   * Starts gentle looping monsoon rain ambience using filtered noise.
+   */
+  startAmbientRain() {
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return;
+
+    if (!this.ambientSource) {
+      const bufferSize = ctx.sampleRate * 2;
+      const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const white = Math.random() * 2 - 1;
+        data[i] = (lastOut + 0.04 * white) / 1.04;
+        lastOut = data[i];
+        data[i] *= 2.4;
+      }
+
+      const source = ctx.createBufferSource();
+      source.buffer = noiseBuffer;
+      source.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = 1150;
+      filter.Q.value = 0.55;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0.0001;
+
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      source.start();
+
+      this.ambientSource = source;
+      this.ambientGain = gain;
+    }
+
+    const now = ctx.currentTime;
+    this.ambientGain.gain.cancelScheduledValues(now);
+    this.ambientGain.gain.setTargetAtTime(0.085, now, 0.25);
+  }
+
+  /**
+   * Smoothly fades out ambient monsoon rain.
+   */
+  stopAmbientRain() {
+    if (!this.audioCtx || !this.ambientGain) return;
     const now = this.audioCtx.currentTime;
-    const master = this.audioCtx.createGain();
+    this.ambientGain.gain.cancelScheduledValues(now);
+    this.ambientGain.gain.setTargetAtTime(0.0001, now, 0.12);
+  }
+
+  /**
+   * Plays a resonant bronze carillon bell tone with a soft mallet strike transient.
+   */
+  playBellTone(freq) {
+    if (!this.soundEnabled) return;
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const master = ctx.createGain();
     master.gain.setValueAtTime(0.001, now);
-    master.gain.exponentialRampToValueAtTime(0.2, now + 0.012);
+    master.gain.exponentialRampToValueAtTime(0.22, now + 0.01);
     master.gain.exponentialRampToValueAtTime(0.0008, now + 2.4);
-    master.connect(this.audioCtx.destination);
+    master.connect(ctx.destination);
 
     // Metallic bell partials (fundamental + minor overtone + shimmer harmonic)
     const partials = [
@@ -243,8 +334,8 @@ class GameEngine {
     ];
 
     for (const part of partials) {
-      const osc = this.audioCtx.createOscillator();
-      const g = this.audioCtx.createGain();
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
       osc.type = part.ratio === 1 ? "sine" : "triangle";
       osc.frequency.setValueAtTime(freq * part.ratio, now);
       g.gain.setValueAtTime(part.gain, now);
@@ -254,6 +345,19 @@ class GameEngine {
       osc.start(now);
       osc.stop(now + part.decay + 0.05);
     }
+
+    // Subtle mallet strike transient
+    const clickOsc = ctx.createOscillator();
+    const clickGain = ctx.createGain();
+    clickOsc.type = "triangle";
+    clickOsc.frequency.setValueAtTime(freq * 4.2, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(freq * 1.4, now + 0.035);
+    clickGain.gain.setValueAtTime(0.09, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+    clickOsc.connect(clickGain);
+    clickGain.connect(ctx.destination);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.05);
   }
 
   /**
@@ -431,6 +535,7 @@ class GameEngine {
       }
     });
     this.ui.btnPause?.addEventListener("click", () => this.pause());
+    this.ui.btnSound?.addEventListener("click", () => this.toggleSound());
     this.ui.btnResume?.addEventListener("click", () => this.start());
     this.ui.btnMenu?.addEventListener("click", () => this.returnToMenu());
     this.ui.btnPauseMenu?.addEventListener("click", () => this.returnToMenu());
@@ -459,6 +564,11 @@ class GameEngine {
       } else if (this.state === GAME_STATE.PAUSED) {
         this.start();
       }
+      return;
+    }
+
+    if (key === "m" && !event.repeat) {
+      this.toggleSound();
       return;
     }
 
@@ -757,6 +867,9 @@ class GameEngine {
     this.toggleInstructions(false);
     if (this.state === GAME_STATE.READY || this.state === GAME_STATE.PAUSED) {
       this.setState(GAME_STATE.RUNNING);
+      if (this.soundEnabled) {
+        this.startAmbientRain();
+      }
     }
   }
 
@@ -767,6 +880,7 @@ class GameEngine {
     if (this.state === GAME_STATE.RUNNING) {
       this.keys.clear();
       this.isPointerDragging = false;
+      this.stopAmbientRain();
       this.setState(GAME_STATE.PAUSED);
     }
   }
@@ -780,6 +894,7 @@ class GameEngine {
     this.harmony = 100;
     this.keys.clear();
     this.isPointerDragging = false;
+    this.stopAmbientRain();
     this.player = this.createPlayer();
     this.bells = this.createBells();
     this.hoveredBell = null;
