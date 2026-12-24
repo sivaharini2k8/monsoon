@@ -13,6 +13,23 @@ const GAME_CONFIG = Object.freeze({
   RAIN_COUNT: 155,
   RIPPLE_COUNT: 18,
   CLOUD_COUNT: 7,
+  PLAY_BOUNDS: Object.freeze({
+    MIN_X: 70,
+    MAX_X: 1210,
+    MIN_Y: 396,
+    MAX_Y: 668,
+  }),
+  PLAYER: Object.freeze({
+    START_X: 640,
+    START_Y: 540,
+    SPEED: 290,
+    ACCEL: 14,
+    COLLIDER_HALF_W: 20,
+    COLLIDER_HALF_H: 26,
+    COLLIDER_RADIUS: 22,
+    ARRIVE_THRESHOLD: 6,
+    SWING_DURATION: 0.28,
+  }),
   COLORS: Object.freeze({
     // Sky & atmosphere
     SKY_TOP: "#09171e",
@@ -133,9 +150,64 @@ class GameEngine {
     this.lightningAlpha = 0;
     this.nextLightningIn = randRange(5, 11);
 
+    // Input & player character state
+    this.keys = new Set();
+    this.player = this.createPlayer();
+    this.clickIndicator = null;
+    this.chimePulses = [];
+
     this.handleResize = this.handleResize.bind(this);
     this.handleKeyDown = this.handleKeyDown.bind(this);
+    this.handleKeyUp = this.handleKeyUp.bind(this);
+    this.handlePointerDown = this.handlePointerDown.bind(this);
+    this.handlePointerMove = this.handlePointerMove.bind(this);
+    this.handlePointerUp = this.handlePointerUp.bind(this);
+    this.isPointerDragging = false;
     this.loop = this.loop.bind(this);
+  }
+
+  /**
+   * Creates the player character state object with position, movement, and collision bounds.
+   */
+  createPlayer() {
+    const p = this.config.PLAYER;
+    return {
+      x: p.START_X,
+      y: p.START_Y,
+      vx: 0,
+      vy: 0,
+      speed: p.SPEED,
+      facing: 1, // 1 = right, -1 = left
+      targetX: null,
+      targetY: null,
+      walkCycle: 0,
+      bobOffset: 0,
+      tilt: 0,
+      isMoving: false,
+      swingTimer: 0,
+      footRippleTimer: 0,
+      collider: {
+        halfW: p.COLLIDER_HALF_W,
+        halfH: p.COLLIDER_HALF_H,
+        radius: p.COLLIDER_RADIUS,
+      },
+    };
+  }
+
+  /**
+   * Returns the player's current collision boundaries in logical canvas coordinates.
+   */
+  getPlayerBounds() {
+    const { x, y, collider } = this.player;
+    return {
+      x: x - collider.halfW,
+      y: y - collider.halfH * 1.4,
+      width: collider.halfW * 2,
+      height: collider.halfH * 1.8,
+      centerX: x,
+      centerY: y - collider.halfH * 0.4,
+      radius: collider.radius,
+    };
   }
 
   /**
@@ -148,6 +220,10 @@ class GameEngine {
 
     window.addEventListener("resize", this.handleResize);
     window.addEventListener("keydown", this.handleKeyDown);
+    window.addEventListener("keyup", this.handleKeyUp);
+    this.canvas.addEventListener("pointerdown", this.handlePointerDown);
+    window.addEventListener("pointermove", this.handlePointerMove);
+    window.addEventListener("pointerup", this.handlePointerUp);
 
     this.setState(GAME_STATE.READY);
     this.startLoop();
@@ -270,9 +346,18 @@ class GameEngine {
   }
 
   /**
-   * Keyboard shortcuts for pausing and closing dialogs.
+   * Keyboard shortcuts for pausing, closing dialogs, movement, and chime strike.
    */
   handleKeyDown(event) {
+    const key = event.key.toLowerCase();
+
+    if (
+      ["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key) &&
+      this.state === GAME_STATE.RUNNING
+    ) {
+      event.preventDefault();
+    }
+
     if (event.key === "Escape") {
       if (this.ui.instructionsModal && !this.ui.instructionsModal.hidden) {
         this.toggleInstructions(false);
@@ -283,7 +368,85 @@ class GameEngine {
       } else if (this.state === GAME_STATE.PAUSED) {
         this.start();
       }
+      return;
     }
+
+    if (this.state === GAME_STATE.RUNNING && key === " " && !event.repeat) {
+      this.triggerChimeStrike();
+    }
+
+    this.keys.add(key);
+  }
+
+  handleKeyUp(event) {
+    this.keys.delete(event.key.toLowerCase());
+  }
+
+  /**
+   * Converts a pointer event to logical 1280 × 720 canvas coordinates.
+   */
+  getPointerLogicalPos(event) {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = ((event.clientX - rect.left) / Math.max(1, rect.width)) * this.config.LOGICAL_WIDTH;
+    const y = ((event.clientY - rect.top) / Math.max(1, rect.height)) * this.config.LOGICAL_HEIGHT;
+    return this.clampToPlayBounds(x, y);
+  }
+
+  /**
+   * Clamps a point strictly inside the playable terrace area accounting for player bounds.
+   */
+  clampToPlayBounds(x, y) {
+    const b = this.config.PLAY_BOUNDS;
+    const c = this.player.collider;
+    return {
+      x: Math.max(b.MIN_X + c.halfW, Math.min(b.MAX_X - c.halfW, x)),
+      y: Math.max(b.MIN_Y, Math.min(b.MAX_Y - c.halfH * 0.2, y)),
+    };
+  }
+
+  handlePointerDown(event) {
+    if (this.state !== GAME_STATE.RUNNING || event.button !== 0) return;
+    this.isPointerDragging = true;
+    const pos = this.getPointerLogicalPos(event);
+    this.setPlayerTarget(pos.x, pos.y);
+    this.triggerChimeStrike();
+  }
+
+  handlePointerMove(event) {
+    if (this.state !== GAME_STATE.RUNNING || !this.isPointerDragging) return;
+    const pos = this.getPointerLogicalPos(event);
+    this.setPlayerTarget(pos.x, pos.y);
+  }
+
+  handlePointerUp() {
+    this.isPointerDragging = false;
+  }
+
+  setPlayerTarget(x, y) {
+    const clamped = this.clampToPlayBounds(x, y);
+    this.player.targetX = clamped.x;
+    this.player.targetY = clamped.y;
+    this.clickIndicator = {
+      x: clamped.x,
+      y: clamped.y,
+      radius: 6,
+      maxRadius: 28,
+      alpha: 0.85,
+    };
+  }
+
+  /**
+   * Triggers the player's mallet swing and emits a warm golden chime pulse.
+   */
+  triggerChimeStrike() {
+    this.player.swingTimer = this.config.PLAYER.SWING_DURATION;
+    this.chimePulses.push({
+      x: this.player.x + this.player.facing * 24,
+      y: this.player.y - 26,
+      radius: 10,
+      maxRadius: 72,
+      alpha: 0.78,
+    });
   }
 
   /**
@@ -366,6 +529,11 @@ class GameEngine {
     this.score = 0;
     this.combo = 1;
     this.harmony = 100;
+    this.keys.clear();
+    this.isPointerDragging = false;
+    this.player = this.createPlayer();
+    this.clickIndicator = null;
+    this.chimePulses = [];
     this.setState(GAME_STATE.READY);
   }
 
@@ -474,10 +642,131 @@ class GameEngine {
     if (this.lightningAlpha > 0) {
       this.lightningAlpha = Math.max(0, this.lightningAlpha - dt * 0.45);
     }
+
+    // Update player character when playing
+    if (this.state === GAME_STATE.RUNNING) {
+      this.updatePlayer(dt);
+    } else {
+      // Gentle idle breathing bob on title screen
+      this.player.bobOffset = Math.sin(this.elapsedTime * 2.2) * 1.5;
+    }
+
+    // Update click target indicator
+    if (this.clickIndicator) {
+      this.clickIndicator.radius += 62 * dt;
+      this.clickIndicator.alpha -= 1.65 * dt;
+      if (this.clickIndicator.alpha <= 0) {
+        this.clickIndicator = null;
+      }
+    }
+
+    // Update golden chime pulses
+    for (let i = this.chimePulses.length - 1; i >= 0; i--) {
+      const pulse = this.chimePulses[i];
+      pulse.radius += 170 * dt;
+      pulse.alpha -= 1.9 * dt;
+      if (pulse.alpha <= 0) {
+        this.chimePulses.splice(i, 1);
+      }
+    }
   }
 
   /**
-   * Renders all background layers, paddy terraces, decorations, and monsoon atmosphere.
+   * Updates player keyboard/mouse movement, boundary clamping, and animations.
+   */
+  updatePlayer(dt) {
+    const p = this.player;
+    const cfg = this.config.PLAYER;
+
+    // 1. Read keyboard directional input
+    let ix = 0;
+    let iy = 0;
+    if (this.keys.has("arrowleft") || this.keys.has("a")) ix -= 1;
+    if (this.keys.has("arrowright") || this.keys.has("d")) ix += 1;
+    if (this.keys.has("arrowup") || this.keys.has("w")) iy -= 1;
+    if (this.keys.has("arrowdown") || this.keys.has("s")) iy += 1;
+
+    let desiredVx = 0;
+    let desiredVy = 0;
+
+    if (ix !== 0 || iy !== 0) {
+      // Keyboard input takes priority and cancels mouse destination
+      p.targetX = null;
+      p.targetY = null;
+      const len = Math.hypot(ix, iy);
+      desiredVx = (ix / len) * p.speed;
+      desiredVy = (iy / len) * p.speed * 0.85;
+    } else if (p.targetX !== null && p.targetY !== null) {
+      // 2. Mouse click/drag target movement
+      const dx = p.targetX - p.x;
+      const dy = p.targetY - p.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > cfg.ARRIVE_THRESHOLD) {
+        desiredVx = (dx / dist) * p.speed;
+        desiredVy = (dy / dist) * p.speed * 0.85;
+      } else {
+        p.targetX = null;
+        p.targetY = null;
+      }
+    }
+
+    // Smooth acceleration/deceleration
+    const blend = Math.min(1, cfg.ACCEL * dt);
+    p.vx += (desiredVx - p.vx) * blend;
+    p.vy += (desiredVy - p.vy) * blend;
+
+    // Apply position update
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+
+    // 3. Restrict strictly inside playable area collision boundaries
+    const clamped = this.clampToPlayBounds(p.x, p.y);
+    if (clamped.x !== p.x) p.vx = 0;
+    if (clamped.y !== p.y) p.vy = 0;
+    p.x = clamped.x;
+    p.y = clamped.y;
+
+    // 4. Update facing, walking cycle, tilt, and footstep ripples
+    const speedMag = Math.hypot(p.vx, p.vy);
+    p.isMoving = speedMag > 16;
+
+    if (Math.abs(p.vx) > 10) {
+      p.facing = p.vx >= 0 ? 1 : -1;
+    }
+
+    if (p.isMoving) {
+      p.walkCycle += (speedMag / p.speed) * 11 * dt;
+      p.bobOffset = Math.abs(Math.sin(p.walkCycle)) * -5.5;
+      p.tilt = (p.vx / p.speed) * 0.14;
+
+      p.footRippleTimer -= dt;
+      if (p.footRippleTimer <= 0) {
+        this.ripples.push({
+          x: p.x,
+          y: p.y + 4,
+          radius: 2,
+          maxRadius: 18,
+          speed: 28,
+          alpha: 0.42,
+        });
+        if (this.ripples.length > this.config.RIPPLE_COUNT + 10) {
+          this.ripples.shift();
+        }
+        p.footRippleTimer = 0.24;
+      }
+    } else {
+      p.walkCycle = 0;
+      p.bobOffset = Math.sin(this.elapsedTime * 2.2) * 1.5;
+      p.tilt += (0 - p.tilt) * Math.min(1, 10 * dt);
+    }
+
+    if (p.swingTimer > 0) {
+      p.swingTimer = Math.max(0, p.swingTimer - dt);
+    }
+  }
+
+  /**
+   * Renders all background layers, paddy terraces, player, decorations, and atmosphere.
    */
   render() {
     const ctx = this.ctx;
@@ -490,10 +779,151 @@ class GameEngine {
     this.drawCarillonPavilion(ctx);
     this.drawPaddyTerraces(ctx);
     this.drawRipples(ctx);
+    this.drawClickIndicator(ctx);
+    this.drawPlayer(ctx);
+    this.drawChimePulses(ctx);
     this.drawMistBand(ctx, 455, 85, 0.06);
     this.drawLanterns(ctx);
     this.drawForegroundFoliage(ctx);
     this.drawRain(ctx);
+  }
+
+  drawClickIndicator(ctx) {
+    if (!this.clickIndicator) return;
+    const c = this.clickIndicator;
+    ctx.save();
+    ctx.strokeStyle = `rgba(246, 223, 159, ${c.alpha.toFixed(3)})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, c.radius * 1.6, c.radius * 0.55, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  drawChimePulses(ctx) {
+    for (const pulse of this.chimePulses) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 228, 152, ${pulse.alpha.toFixed(3)})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(pulse.x, pulse.y, pulse.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Renders the Monsoon Carillon Bellkeeper sprite using Canvas 2D primitives.
+   */
+  drawPlayer(ctx) {
+    const p = this.player;
+    const { COLORS } = this.config;
+    const stride = p.isMoving ? Math.sin(p.walkCycle) : 0;
+    const cloakWave = Math.sin(this.elapsedTime * 5.2) * (p.isMoving ? 6 : 2.5);
+    const swingProgress =
+      p.swingTimer > 0 ? 1 - p.swingTimer / this.config.PLAYER.SWING_DURATION : 0;
+    const malletAngle =
+      p.swingTimer > 0 ? -0.9 + Math.sin(swingProgress * Math.PI) * 1.45 : -0.25;
+
+    ctx.save();
+    ctx.translate(p.x, p.y);
+
+    // Subtle warm lantern aura on the wet terrace
+    const aura = ctx.createRadialGradient(0, -18, 4, 0, -18, 62);
+    aura.addColorStop(0, "rgba(255, 224, 148, 0.28)");
+    aura.addColorStop(1, "rgba(255, 224, 148, 0)");
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, -18, 62, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Ground contact shadow
+    ctx.fillStyle = "rgba(6, 18, 18, 0.45)";
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 18, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Flip horizontally based on facing direction + lean slightly into movement
+    ctx.scale(p.facing, 1);
+    ctx.rotate(p.tilt * p.facing);
+    ctx.translate(0, p.bobOffset);
+
+    // Walking legs
+    ctx.strokeStyle = "#162626";
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(-4, -12);
+    ctx.lineTo(-4 - stride * 8, 2);
+    ctx.moveTo(4, -12);
+    ctx.lineTo(4 + stride * 8, 2);
+    ctx.stroke();
+
+    // Billowing rain cloak
+    const cloakGrad = ctx.createLinearGradient(-16, -42, 16, -8);
+    cloakGrad.addColorStop(0, "#1d4e4f");
+    cloakGrad.addColorStop(1, "#0f2d2f");
+    ctx.fillStyle = cloakGrad;
+    ctx.beginPath();
+    ctx.moveTo(-8, -40);
+    ctx.lineTo(9, -40);
+    ctx.quadraticCurveTo(18, -22, 15, -8);
+    ctx.quadraticCurveTo(0, -4, -18 - cloakWave * 0.6, -7);
+    ctx.quadraticCurveTo(-16, -24, -8, -40);
+    ctx.closePath();
+    ctx.fill();
+
+    // Brass cloak trim
+    ctx.strokeStyle = COLORS.BRASS_MID;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-17 - cloakWave * 0.6, -8);
+    ctx.quadraticCurveTo(0, -5, 14, -9);
+    ctx.stroke();
+
+    // Head silhouette
+    ctx.fillStyle = "#1a2826";
+    ctx.beginPath();
+    ctx.arc(0, -46, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Woven conical bamboo hat
+    const hatGrad = ctx.createLinearGradient(0, -64, 0, -46);
+    hatGrad.addColorStop(0, "#e6c37a");
+    hatGrad.addColorStop(1, "#8d6832");
+    ctx.fillStyle = hatGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, -63);
+    ctx.lineTo(24, -46);
+    ctx.quadraticCurveTo(0, -41, -24, -46);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(42, 28, 12, 0.55)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Bronze chime mallet / lantern arm
+    ctx.save();
+    ctx.translate(9, -30);
+    ctx.rotate(malletAngle);
+    ctx.strokeStyle = "#8d6832";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(18, -6);
+    ctx.stroke();
+
+    // Glowing brass mallet head
+    ctx.fillStyle = COLORS.LANTERN_CORE;
+    ctx.shadowColor = COLORS.BRASS_LIGHT;
+    ctx.shadowBlur = p.swingTimer > 0 ? 16 : 8;
+    ctx.beginPath();
+    ctx.arc(19, -6.5, p.swingTimer > 0 ? 5.2 : 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.restore();
   }
 
   drawSky(ctx) {
