@@ -194,6 +194,7 @@ class GameEngine {
     this.gates = this.createGates();
     this.gears = this.createGears();
     this.levelCompleted = false;
+    this.tutorial = this.createTutorial();
     this.noteParticles = [];
 
     // Harmonic chord puzzle state
@@ -209,6 +210,9 @@ class GameEngine {
     // Mechanical interlocking gear chain connecting the acoustic gates
     this.gears = this.createGears();
     this.levelCompleted = false;
+
+    // Natural guided tutorial state
+    this.tutorial = this.createTutorial();
 
     this.audioCtx = null;
     this.soundEnabled = true;
@@ -608,6 +612,11 @@ class GameEngine {
       return;
     }
 
+    if (key === "t" && !event.repeat && this.state === GAME_STATE.RUNNING) {
+      this.tutorial.dismissed = !this.tutorial.dismissed;
+      return;
+    }
+
     if (this.state === GAME_STATE.RUNNING && (key === " " || key === "e") && !event.repeat) {
       this.triggerChimeStrike();
       const nearest = this.getNearestBellToPlayer(this.config.PLAYER.INTERACT_RADIUS);
@@ -759,6 +768,19 @@ class GameEngine {
     }
 
     this.evaluateChordStrike(bell);
+
+    // Tutorial progression for striking bells & exploring frequencies
+    if (this.tutorial.step === 1) {
+      this.tutorial.firstBellId = bell.id;
+      this.advanceTutorial(1);
+    } else if (
+      this.tutorial.step === 2 &&
+      this.tutorial.firstBellId &&
+      bell.id !== this.tutorial.firstBellId
+    ) {
+      this.advanceTutorial(2);
+    }
+
     this.updateHUD();
     return true;
   }
@@ -782,6 +804,56 @@ class GameEngine {
       openProgress: 0, // 0 = closed, 1 = fully open
       glowPulse: 0,
     }));
+  }
+
+  /**
+   * Creates the 5-step natural guided tutorial tracker.
+   */
+  createTutorial() {
+    return {
+      active: true,
+      dismissed: false,
+      step: 0, // 0..4, 5 = complete
+      movedDist: 0,
+      firstBellId: null,
+      completedTimer: 0,
+      steps: [
+        {
+          title: "Move the Bellkeeper",
+          text: "Use WASD / Arrows or click anywhere on the terrace.",
+        },
+        {
+          title: "Strike a Bell",
+          text: "Click a bell, press 1–7, or press Space / E near one.",
+        },
+        {
+          title: "Musical Frequencies",
+          text: "D4 (294 Hz) is low; E5 (659 Hz) is high. Ring a second bell!",
+        },
+        {
+          title: "Harmonic Chords",
+          text: "Strike all notes in the top Chord card to harmonize them.",
+        },
+        {
+          title: "Acoustic Gates",
+          text: "Chords spin the sluice gears and unlock gates. Open all 5!",
+        },
+      ],
+    };
+  }
+
+  /**
+   * Advances the tutorial if the current step matches stepIndex.
+   */
+  advanceTutorial(stepIndex) {
+    const tut = this.tutorial;
+    if (!tut || !tut.active || tut.dismissed) return;
+    if (tut.step === stepIndex) {
+      tut.step += 1;
+      if (tut.step >= tut.steps.length) {
+        tut.completedTimer = 3.5;
+      }
+    }
   }
 
   /**
@@ -867,6 +939,13 @@ class GameEngine {
             this.gears[solvedIndex].isPowered = true;
             this.impulseGear(solvedIndex, 4.8);
           }
+        }
+
+        // Advance tutorial steps for chord completion & gate unlocking
+        if (this.tutorial.step === 3) {
+          this.advanceTutorial(3);
+        } else if (this.tutorial.step === 4 && newlyUnlocked) {
+          this.advanceTutorial(4);
         }
 
         this.chordsSolved += 1;
@@ -1091,6 +1170,7 @@ class GameEngine {
     this.gates = this.createGates();
     this.gears = this.createGears();
     this.levelCompleted = false;
+    this.tutorial = this.createTutorial();
     this.noteParticles = [];
     this.clickIndicator = null;
     this.chimePulses = [];
@@ -1312,6 +1392,14 @@ class GameEngine {
     for (const gear of this.gears) {
       gear.angle += gear.angularVel * dt;
     }
+
+    // Auto-fade tutorial completion banner
+    if (this.tutorial && this.tutorial.completedTimer > 0) {
+      this.tutorial.completedTimer -= dt;
+      if (this.tutorial.completedTimer <= 0) {
+        this.tutorial.active = false;
+      }
+    }
   }
 
   /**
@@ -1378,6 +1466,12 @@ class GameEngine {
     }
 
     if (p.isMoving) {
+      if (this.tutorial.step === 0) {
+        this.tutorial.movedDist += speedMag * dt;
+        if (this.tutorial.movedDist >= 38) {
+          this.advanceTutorial(0);
+        }
+      }
       p.walkCycle += (speedMag / p.speed) * 11 * dt;
       p.bobOffset = Math.abs(Math.sin(p.walkCycle)) * -5.5;
       p.tilt = (p.vx / p.speed) * 0.14;
@@ -1439,7 +1533,67 @@ class GameEngine {
     }
     this.drawChordPuzzle(ctx);
     this.drawLevelObjective(ctx);
+    this.drawTutorialCard(ctx);
     this.drawStruckSequence(ctx);
+  }
+
+  /**
+   * Renders the non-blocking guided tutorial card in the top-right corner.
+   */
+  drawTutorialCard(ctx) {
+    if (this.state !== GAME_STATE.RUNNING) return;
+    const tut = this.tutorial;
+    if (!tut || !tut.active || tut.dismissed) return;
+
+    const { LOGICAL_WIDTH: w } = this.config;
+    const cardW = 248;
+    const cardH = 68;
+    const x = w - cardW - 22;
+    const y = 78;
+
+    const isDone = tut.step >= tut.steps.length;
+    const alpha = isDone ? Math.min(1, tut.completedTimer / 0.8) : 1;
+    const current = isDone
+      ? { title: "Tutorial Complete", text: "Enjoy restoring the Monsoon Carillon!" }
+      : tut.steps[tut.step];
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = "rgba(9, 24, 30, 0.68)";
+    ctx.strokeStyle = isDone
+      ? "rgba(122, 232, 214, 0.55)"
+      : "rgba(224, 184, 104, 0.34)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, cardW, cardH, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+
+    // Header + step badge
+    ctx.fillStyle = isDone ? "#7ae8d6" : "#f6df9f";
+    ctx.font = '700 11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(
+      isDone ? "✦ " + current.title : `Guide ${tut.step + 1}/${tut.steps.length}  •  ${current.title}`,
+      x + 12,
+      y + 18
+    );
+
+    // Subtle tip text
+    ctx.fillStyle = "rgba(218, 236, 240, 0.86)";
+    ctx.font = '500 10.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(current.text, x + 12, y + 39, cardW - 24);
+
+    // Tiny toggle hint
+    if (!isDone) {
+      ctx.fillStyle = "rgba(218, 236, 240, 0.48)";
+      ctx.font = '500 9.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText("Press T to hide/show guide", x + 12, y + 56);
+    }
+
+    ctx.restore();
   }
 
   /**
