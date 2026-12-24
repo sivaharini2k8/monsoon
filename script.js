@@ -30,6 +30,7 @@ const GAME_CONFIG = Object.freeze({
     ARRIVE_THRESHOLD: 6,
     SWING_DURATION: 0.28,
     INTERACT_RADIUS: 92,
+    BELL_COOLDOWN_MS: 180,
   }),
   BELL_SCALE: Object.freeze([
     { id: "bell-1", note: "D4",  freq: 293.66, x: 185, y: 452, size: 1.24, key: "1", top: "#f2d28b", bottom: "#8c5c28", ring: "#f6df9f" },
@@ -179,6 +180,7 @@ class GameEngine {
     this.handlePointerDown = this.handlePointerDown.bind(this);
     this.handlePointerMove = this.handlePointerMove.bind(this);
     this.handlePointerUp = this.handlePointerUp.bind(this);
+    this.handleWindowBlur = this.handleWindowBlur.bind(this);
     this.isPointerDragging = false;
     this.loop = this.loop.bind(this);
   }
@@ -204,6 +206,7 @@ class GameEngine {
       swingVel: 0,
       highlight: 0,
       ringTimer: 0,
+      lastStruckAt: 0,
       isHovered: false,
       isNearPlayer: false,
       isSelected: false,
@@ -310,6 +313,7 @@ class GameEngine {
     this.canvas.addEventListener("pointerdown", this.handlePointerDown);
     window.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerup", this.handlePointerUp);
+    window.addEventListener("blur", this.handleWindowBlur);
 
     this.setState(GAME_STATE.READY);
     this.startLoop();
@@ -533,9 +537,26 @@ class GameEngine {
   }
 
   /**
-   * Strikes and visually selects a tuned carillon bell.
+   * Clears held input state when the window loses focus to prevent stuck keys.
+   */
+  handleWindowBlur() {
+    this.keys.clear();
+    this.isPointerDragging = false;
+  }
+
+  /**
+   * Strikes and visually selects a tuned carillon bell (with cooldown guard).
+   * Returns true if the bell interaction was valid and triggered.
    */
   strikeBell(bell) {
+    if (!bell || this.state !== GAME_STATE.RUNNING) return false;
+
+    const now = performance.now();
+    if (now - bell.lastStruckAt < this.config.PLAYER.BELL_COOLDOWN_MS) {
+      return false;
+    }
+    bell.lastStruckAt = now;
+
     for (const b of this.bells) {
       b.isSelected = b === bell;
     }
@@ -580,6 +601,7 @@ class GameEngine {
     // Gentle score feedback
     this.score += 10 * this.combo;
     this.updateHUD();
+    return true;
   }
 
   /**
@@ -732,6 +754,8 @@ class GameEngine {
    */
   pause() {
     if (this.state === GAME_STATE.RUNNING) {
+      this.keys.clear();
+      this.isPointerDragging = false;
       this.setState(GAME_STATE.PAUSED);
     }
   }
