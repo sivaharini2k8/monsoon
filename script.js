@@ -975,6 +975,22 @@ class GameEngine {
   }
 
   /**
+   * Resets per-terrace hydraulic values to calm starting conditions for the active level.
+   */
+  resetTerraceWaterState() {
+    if (!this.terraces) return;
+    const isL2 = this.currentLevel === 2;
+    this.terraces.forEach((t, i) => {
+      t.waterLevel = (isL2 ? 0.38 : 0.30) + i * 0.04;
+      t.pressure = (isL2 ? 0.30 : 0.20) + i * 0.04;
+      t.flowDir = i % 2 === 0 ? 1 : -1;
+      t.flowPhase = i * 1.25;
+      t.flowSpeed = (isL2 ? 34 : 22) + i * 4;
+      t.overflowRate = 0;
+    });
+  }
+
+  /**
    * Loads the specified level cleanly (1 or 2).
    */
   loadLevel(levelNum) {
@@ -982,6 +998,7 @@ class GameEngine {
     this.hideLoseScreen();
     this.runToken += 1;
     this.currentLevel = levelNum === 2 ? 2 : 1;
+    this.resetTerraceWaterState();
     this.score = 0;
     this.combo = 1;
     this.harmony = 100;
@@ -1178,7 +1195,7 @@ class GameEngine {
    * Returns true if the bell interaction was valid and triggered.
    */
   strikeBell(bell) {
-    if (!bell || this.state !== GAME_STATE.RUNNING) return false;
+    if (!bell || this.state !== GAME_STATE.RUNNING || this.levelFailed) return false;
 
     const now = performance.now();
     if (now - bell.lastStruckAt < this.config.PLAYER.BELL_COOLDOWN_MS) {
@@ -1813,7 +1830,7 @@ class GameEngine {
    * Manual crank/resonance pulse for Level 2 gears, rings, and bridges (click or F key).
    */
   crankGearOrRing(gearIndex = -1, ringIndex = -1, bridgeIndex = -1) {
-    if (this.currentLevel !== 2 || this.state !== GAME_STATE.RUNNING) return false;
+    if (this.currentLevel !== 2 || this.state !== GAME_STATE.RUNNING || this.levelFailed) return false;
     const now = performance.now();
     if (now - this.lastCrankAt < 180) return false;
     this.lastCrankAt = now;
@@ -1950,6 +1967,7 @@ class GameEngine {
    * Triggers level completion state, victory particles, and celebratory arpeggio.
    */
   triggerVictory() {
+    if (this.levelFailed || this.levelCompleted) return;
     const isL2 = this.currentLevel === 2;
     const token = this.runToken;
     this.levelCompleted = true;
@@ -2493,7 +2511,7 @@ class GameEngine {
   }
 
   handlePointerDown(event) {
-    if (this.state !== GAME_STATE.RUNNING || event.button !== 0) return;
+    if (this.state !== GAME_STATE.RUNNING || this.levelFailed || event.button !== 0) return;
 
     const raw = this.getPointerRawLogicalPos(event);
     const hitBell = this.getBellAtPoint(raw.x, raw.y);
@@ -2704,6 +2722,7 @@ class GameEngine {
     this.hideLoseScreen();
     this.runToken += 1;
     this.currentLevel = 1;
+    this.resetTerraceWaterState();
     this.levelFailed = false;
     this.failReason = "";
     this.overflowActive = false;
