@@ -30,6 +30,10 @@
               <span class="btn-icon" aria-hidden="true">&#9654;</span>
               Start Game
             </button>
+            <button id="btn-level2" class="btn btn-level2" type="button" hidden>
+              <span class="btn-icon" aria-hidden="true">&#9881;</span>
+              Level 2
+            </button>
             <button id="btn-instructions" class="btn btn-secondary" type="button">
               Instructions
             </button>
@@ -78,7 +82,7 @@
 
       <!-- Subtle in-game status hint -->
       <div id="hud-footer" class="hud-footer" hidden>
-        <span><kbd>WASD</kbd>/<kbd>Arrows</kbd> Move &bull; <kbd>Click</kbd> Bell or <kbd>1–7</kbd> Ring &bull; <kbd>Space</kbd>/<kbd>E</kbd> Nearest &bull; <kbd>Esc</kbd> Pause</span>
+        <span id="hud-footer-text"><kbd>WASD</kbd>/<kbd>Arrows</kbd> Move &bull; <kbd>Click</kbd> Bell or <kbd>1–7</kbd> Ring &bull; <kbd>Space</kbd>/<kbd>E</kbd> Nearest &bull; <kbd>Esc</kbd> Pause</span>
       </div>
 
       <!-- Pause Overlay -->
@@ -122,6 +126,13 @@
                 <p>Chain accurate chimes to build your streak multiplier and keep the valley in tune.</p>
               </div>
             </li>
+            <li>
+              <span class="inst-badge">4</span>
+              <div>
+                <strong>Coordinate Gears &amp; Puzzle Rings</strong>
+                <p>In Level 2, spin interconnected gear networks (<kbd>F</kbd> or click a gear/ring), align neighboring rings, and complete ordered gate sequences.</p>
+              </div>
+            </li>
           </ul>
 
           <div class="modal-actions">
@@ -130,12 +141,12 @@
         </div>
       </section>
 
-      <!-- Level 1 Victory Screen -->
-      <section id="victory-overlay" class="overlay overlay-dim" aria-label="Level 1 Complete" role="dialog" aria-modal="true" hidden>
+      <!-- Level Victory Screen -->
+      <section id="victory-overlay" class="overlay overlay-dim" aria-label="Level Complete" role="dialog" aria-modal="true" hidden>
         <div class="modal-card victory-card">
-          <p class="title-eyebrow">Sanctuary in Harmony</p>
-          <h2 class="modal-title">Level 1 Complete</h2>
-          <p class="modal-subtitle">All acoustic gates along the hillside paddy sluice have opened.</p>
+          <p id="victory-eyebrow" class="title-eyebrow">Sanctuary in Harmony</p>
+          <h2 id="victory-title" class="modal-title">Level 1 Complete</h2>
+          <p id="victory-subtitle" class="modal-subtitle">All acoustic gates along the hillside paddy sluice have opened.</p>
 
           <div class="victory-stats">
             <div class="victory-stat">

@@ -98,6 +98,17 @@ const GAME_CONFIG = Object.freeze({
       { name: "E Minor 9",   subtitle: "Night Monsoon",   notes: ["E4", "B4", "D5", "G5"] },
       { name: "Grand Carillon", subtitle: "Ridge Finale", notes: ["C4", "G4", "B4", "D5", "G5"] },
     ]),
+    GATE_SEQUENCE: Object.freeze([0, 4, 2, 1, 3, 5]), // Gate 1 → 5 → 3 → 2 → 4 → 6
+    GATE_RULES: Object.freeze([
+      { gateIndex: 0, ringIndex: 0, mode: "free",    modeLabel: "FREE CHORD",  minSpeed: 0.46, requireRings: [0],       alignWindow: false, hint: "Charge West Ring A & spin Gate 1 gear" },
+      { gateIndex: 4, ringIndex: 2, mode: "free",    modeLabel: "RING SPIN",   minSpeed: 0.54, requireRings: [2],       alignWindow: false, hint: "Energize East Ring C to unlock Gate 5" },
+      { gateIndex: 2, ringIndex: 1, mode: "ordered", modeLabel: "ORDERED",     minSpeed: 0.60, requireRings: [0, 2],    alignWindow: false, hint: "Strike in order as wings drive Center" },
+      { gateIndex: 1, ringIndex: 0, mode: "ordered", modeLabel: "BRIDGE SYNC", minSpeed: 0.66, requireRings: [0, 1],    alignWindow: true,  hint: "Ordered chord + align West Ring A notch" },
+      { gateIndex: 3, ringIndex: 1, mode: "ordered", modeLabel: "SURGE LOCK",  minSpeed: 0.76, requireRings: [1],       alignWindow: true,  hint: "Ordered chord + sustain Flywheel & Ring B" },
+      { gateIndex: 5, ringIndex: 2, mode: "finale",  modeLabel: "TRI-SYNC",    minSpeed: 0.82, requireRings: [0, 1, 2], alignWindow: true,  hint: "5-note order + align all 3 Rings" },
+    ]),
+    RING_ALIGN_HALF_ARC: 0.92, // radians (~53° generous half-window around top apex)
+    ARM_DURATION: 8.0, // seconds latch stays armed before losing pressure
   }),
   STORAGE_KEY: "monsoon_carillon_progress_v1",
   COLORS: Object.freeze({
@@ -189,6 +200,7 @@ class GameEngine {
       harmonyFill: document.getElementById("hud-harmony-fill"),
       tempo: document.getElementById("hud-tempo"),
       btnStart: document.getElementById("btn-start"),
+      btnLevel2: document.getElementById("btn-level2"),
       btnInstructions: document.getElementById("btn-instructions"),
       btnCloseInstructions: document.getElementById("btn-close-instructions"),
       btnInstructionsOk: document.getElementById("btn-instructions-ok"),
@@ -197,7 +209,11 @@ class GameEngine {
       btnSound: document.getElementById("btn-sound"),
       btnResume: document.getElementById("btn-resume"),
       btnPauseMenu: document.getElementById("btn-pause-menu"),
+      hudFooterText: document.getElementById("hud-footer-text"),
       victoryOverlay: document.getElementById("victory-overlay"),
+      victoryEyebrow: document.getElementById("victory-eyebrow"),
+      victoryTitle: document.getElementById("victory-title"),
+      victorySubtitle: document.getElementById("victory-subtitle"),
       victoryScore: document.getElementById("victory-score"),
       victoryChords: document.getElementById("victory-chords"),
       victoryGates: document.getElementById("victory-gates"),
@@ -230,6 +246,11 @@ class GameEngine {
     this.lightningAlpha = 0;
     this.nextLightningIn = randRange(5, 11);
 
+    // Persistent progression (localStorage)
+    this.progress = this.loadProgress();
+    this.currentLevel = 1;
+    this.runToken = 0;
+
     // Input & player character state
     this.keys = new Set();
     this.player = this.createPlayer();
@@ -241,20 +262,10 @@ class GameEngine {
     this.hoveredBell = null;
     this.selectedBell = null;
     this.struckSequence = [];
-    this.activeChordIndex = 0;
-    this.chordBuffer = [];
-    this.chordsSolved = 0;
-    this.chordFeedback = null;
-    this.puzzleFlashAlpha = 0;
-    this.gates = this.createGates();
-    this.gears = this.createGears();
-    this.levelCompleted = false;
-    this.victoryParticles = [];
-    this.victoryBannerAlpha = 0;
-    this.tutorial = this.createTutorial();
     this.noteParticles = [];
 
     // Harmonic chord puzzle state
+    this.sequenceStep = 0;
     this.activeChordIndex = 0;
     this.chordBuffer = [];
     this.chordsSolved = 0;
@@ -264,18 +275,26 @@ class GameEngine {
     // Acoustic sluice gates connected to each chord puzzle
     this.gates = this.createGates();
 
-    // Mechanical interlocking gear chain connecting the acoustic gates
+    // Mechanical interlocking gear chain & Level 2 network
+    this.gearLinks = [];
+    this.puzzleRings = [];
+    this.ringBridges = [];
     this.gears = this.createGears();
+    this.momentumPulses = [];
+    this.soundArcs = [];
+    this.ringRipples = [];
+    this.gearSparks = [];
+    this.hoveredGear = null;
+    this.hoveredBridge = null;
+    this.lastCrankAt = 0;
+    this.networkAvgEnergy = 0;
+    this.lastRippleHopCount = 0;
     this.levelCompleted = false;
     this.victoryParticles = [];
     this.victoryBannerAlpha = 0;
 
     // Natural guided tutorial state
     this.tutorial = this.createTutorial();
-
-    // Persistent progression (localStorage)
-    this.progress = this.loadProgress();
-    this.currentLevel = 1;
 
     this.audioCtx = null;
     this.soundEnabled = true;
@@ -472,6 +491,105 @@ class GameEngine {
   }
 
   /**
+   * Plays a crisp brass ratchet/crank sound when energizing a gear or puzzle ring.
+   */
+  playGearCrankSound(intensity = 1) {
+    if (!this.soundEnabled) return;
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "triangle";
+    const baseFreq = 185 + Math.min(1.5, intensity) * 75;
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.65, now + 0.055);
+    g.gain.setValueAtTime(0.085, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
+  /**
+   * Plays a resonant sluice unlock chime + gentle low mechanical lock slide.
+   */
+  playGateUnlockSound() {
+    if (!this.soundEnabled) return;
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    // Low bronze latch slide
+    const bass = ctx.createOscillator();
+    const bassGain = ctx.createGain();
+    bass.type = "sine";
+    bass.frequency.setValueAtTime(110, now);
+    bass.frequency.exponentialRampToValueAtTime(196, now + 0.28);
+    bassGain.gain.setValueAtTime(0.001, now);
+    bassGain.gain.linearRampToValueAtTime(0.14, now + 0.04);
+    bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+    bass.connect(bassGain);
+    bassGain.connect(ctx.destination);
+    bass.start(now);
+    bass.stop(now + 0.58);
+  }
+
+  /**
+   * Plays a subtle metallic brake clank when a chord sequence breaks in Level 2.
+   */
+  playDissonanceSound() {
+    if (!this.soundEnabled) return;
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const freqs = [155.56, 164.81]; // tight dissonant minor-2nd thud
+    for (const f of freqs) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sawtooth";
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = 520;
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.72, now + 0.22);
+      g.gain.setValueAtTime(0.055, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.26);
+    }
+  }
+
+  /**
+   * Plays a delicate harmonic shimmer when a neighboring puzzle ring enters alignment.
+   */
+  playRingAlignSound() {
+    if (!this.soundEnabled) return;
+    const ctx = this.ensureAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(784, now);
+    osc.frequency.exponentialRampToValueAtTime(1046.5, now + 0.16);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.075, now + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.38);
+  }
+
+  /**
    * Creates the player character state object with position, movement, and collision bounds.
    */
   createPlayer() {
@@ -631,6 +749,7 @@ class GameEngine {
    */
   bindUI() {
     this.ui.btnStart?.addEventListener("click", () => this.start());
+    this.ui.btnLevel2?.addEventListener("click", () => this.continueToLevel2());
     this.ui.btnInstructions?.addEventListener("click", () =>
       this.toggleInstructions(true)
     );
@@ -663,6 +782,8 @@ class GameEngine {
       unlockedLevel: 1,
       level1Completed: false,
       level1BestScore: 0,
+      level2Completed: false,
+      level2BestScore: 0,
     };
     try {
       const raw = window.localStorage.getItem(this.config.STORAGE_KEY);
@@ -672,6 +793,8 @@ class GameEngine {
         unlockedLevel: Number(parsed.unlockedLevel) || 1,
         level1Completed: Boolean(parsed.level1Completed),
         level1BestScore: Number(parsed.level1BestScore) || 0,
+        level2Completed: Boolean(parsed.level2Completed),
+        level2BestScore: Number(parsed.level2BestScore) || 0,
       };
     } catch {
       return fallback;
@@ -697,6 +820,26 @@ class GameEngine {
    */
   showVictoryScreen() {
     if (!this.ui.victoryOverlay) return;
+    const isL2 = this.currentLevel === 2;
+    this.ui.victoryOverlay.setAttribute(
+      "aria-label",
+      isL2 ? "Level 2 Complete" : "Level 1 Complete"
+    );
+    if (this.ui.victoryEyebrow) {
+      this.ui.victoryEyebrow.textContent = isL2
+        ? "Observatory in Resonance"
+        : "Sanctuary in Harmony";
+    }
+    if (this.ui.victoryTitle) {
+      this.ui.victoryTitle.textContent = isL2
+        ? "Level 2 Complete"
+        : "Level 1 Complete";
+    }
+    if (this.ui.victorySubtitle) {
+      this.ui.victorySubtitle.textContent = isL2
+        ? "All 6 interlocking acoustic gates and puzzle rings are harmonized."
+        : "All acoustic gates along the hillside paddy sluice have opened.";
+    }
     if (this.ui.victoryScore) this.ui.victoryScore.textContent = String(this.score);
     if (this.ui.victoryChords) this.ui.victoryChords.textContent = String(this.chordsSolved);
     if (this.ui.victoryGates) {
@@ -707,8 +850,19 @@ class GameEngine {
       this.ui.victoryHarmony.textContent = `${Math.round(this.harmony)}%`;
     }
     if (this.ui.victoryUnlockNote) {
-      this.ui.victoryUnlockNote.textContent =
-        `✦ Level 2 Unlocked  •  Best Score: ${this.progress.level1BestScore}`;
+      this.ui.victoryUnlockNote.textContent = isL2
+        ? `✦ Monsoon Ridge Mastered  •  Best Score: ${this.progress.level2BestScore}`
+        : `✦ Level 2 Unlocked  •  Best Score: ${this.progress.level1BestScore}`;
+    }
+    if (this.ui.btnContinueLevel2) {
+      this.ui.btnContinueLevel2.textContent = isL2
+        ? "Replay Level 2"
+        : "Continue to Level 2";
+    }
+    if (this.ui.btnReplayLevel1) {
+      this.ui.btnReplayLevel1.textContent = isL2
+        ? "Play Level 1"
+        : "Replay Level 1";
     }
     this.ui.victoryOverlay.hidden = false;
   }
@@ -724,23 +878,39 @@ class GameEngine {
    */
   loadLevel(levelNum) {
     this.hideVictoryScreen();
+    this.runToken += 1;
     this.currentLevel = levelNum === 2 ? 2 : 1;
     this.score = 0;
     this.combo = 1;
     this.harmony = 100;
-    this.activeChordIndex = 0;
+    this.sequenceStep = 0;
+    this.activeChordIndex =
+      this.currentLevel === 2 ? this.config.LEVEL_2.GATE_SEQUENCE[0] : 0;
     this.chordBuffer = [];
     this.chordsSolved = 0;
     this.chordFeedback = null;
     this.puzzleFlashAlpha = 0;
     this.struckSequence = [];
     this.bells = this.createBells();
+    this.hoveredBell = null;
+    this.selectedBell = null;
+    this.hoveredGear = null;
+    this.hoveredBridge = null;
     this.gates = this.createGates();
     this.gears = this.createGears();
+    this.momentumPulses = [];
+    this.soundArcs = [];
+    this.ringRipples = [];
+    this.gearSparks = [];
+    this.noteParticles = [];
+    this.chimePulses = [];
+    this.clickIndicator = null;
     this.player = this.createPlayer();
     this.levelCompleted = false;
     this.victoryParticles = [];
     this.victoryBannerAlpha = 0;
+    this.networkAvgEnergy = 0;
+    this.lastRippleHopCount = 0;
     this.tutorial = this.createTutorial();
     if (this.currentLevel === 2) {
       this.tutorial.active = false;
@@ -800,6 +970,11 @@ class GameEngine {
 
     if (key === "t" && !event.repeat && this.state === GAME_STATE.RUNNING) {
       this.tutorial.dismissed = !this.tutorial.dismissed;
+      return;
+    }
+
+    if (this.state === GAME_STATE.RUNNING && key === "f" && !event.repeat && this.currentLevel === 2) {
+      this.crankActiveMechanism();
       return;
     }
 
