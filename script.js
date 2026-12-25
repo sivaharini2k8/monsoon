@@ -289,6 +289,7 @@ class GameEngine {
     this.lastCrankAt = 0;
     this.networkAvgEnergy = 0;
     this.lastRippleHopCount = 0;
+    this.waterSystem = this.createWaterSystem();
     this.levelCompleted = false;
     this.victoryParticles = [];
     this.victoryBannerAlpha = 0;
@@ -671,12 +672,13 @@ class GameEngine {
 
     // Stepped hillside paddy terraces (back to front)
     this.terraces = [
-      { y: 382, height: 48, curve: -26, slope: 18, grassIdx: 0, waterAlpha: 0.58 },
-      { y: 426, height: 56, curve: 22, slope: -20, grassIdx: 1, waterAlpha: 0.64 },
-      { y: 478, height: 64, curve: -18, slope: 24, grassIdx: 2, waterAlpha: 0.7 },
-      { y: 536, height: 74, curve: 28, slope: -16, grassIdx: 3, waterAlpha: 0.76 },
-      { y: 604, height: 92, curve: -22, slope: 14, grassIdx: 4, waterAlpha: 0.82 },
+      { y: 382, height: 48, curve: -26, slope: 18, grassIdx: 0, waterAlpha: 0.58, waterLevel: 0.34, pressure: 0.22, flowDir: 1,  flowPhase: 0.0, flowSpeed: 24, overflowRate: 0 },
+      { y: 426, height: 56, curve: 22,  slope: -20, grassIdx: 1, waterAlpha: 0.64, waterLevel: 0.38, pressure: 0.26, flowDir: -1, flowPhase: 1.3, flowSpeed: 28, overflowRate: 0 },
+      { y: 478, height: 64, curve: -18, slope: 24, grassIdx: 2, waterAlpha: 0.70, waterLevel: 0.42, pressure: 0.30, flowDir: 1,  flowPhase: 2.6, flowSpeed: 32, overflowRate: 0 },
+      { y: 536, height: 74, curve: 28,  slope: -16, grassIdx: 3, waterAlpha: 0.76, waterLevel: 0.46, pressure: 0.34, flowDir: -1, flowPhase: 3.9, flowSpeed: 36, overflowRate: 0 },
+      { y: 604, height: 92, curve: -22, slope: 14, grassIdx: 4, waterAlpha: 0.82, waterLevel: 0.50, pressure: 0.38, flowDir: 1,  flowPhase: 5.1, flowSpeed: 40, overflowRate: 0 },
     ];
+    this.waterSystem = this.createWaterSystem();
 
     // Rice tufts along terrace lips
     this.riceTufts = [];
@@ -911,6 +913,7 @@ class GameEngine {
     this.victoryBannerAlpha = 0;
     this.networkAvgEnergy = 0;
     this.lastRippleHopCount = 0;
+    this.waterSystem = this.createWaterSystem();
     this.tutorial = this.createTutorial();
     if (this.currentLevel === 2) {
       this.tutorial.active = false;
@@ -1958,6 +1961,188 @@ class GameEngine {
   }
 
   /**
+   * Initializes the dynamic monsoon water simulation state (level, pressure, runoff streams, streaks).
+   */
+  createWaterSystem() {
+    const isL2 = this.currentLevel === 2;
+    const { LOGICAL_WIDTH: w } = this.config;
+    const streamCount = isL2 ? 12 : 6;
+    const runoffStreams = [];
+    for (let i = 0; i < streamCount; i++) {
+      const fromIdx = i % Math.max(1, (this.terraces?.length || 5) - 1);
+      runoffStreams.push({
+        fromTier: fromIdx,
+        toTier: fromIdx + 1,
+        xNorm: 0.08 + ((i * 0.173 + 0.09) % 0.84),
+        width: isL2 ? randRange(6, 11) : randRange(4, 7.5),
+        phase: randRange(0, Math.PI * 2),
+        speed: isL2 ? randRange(1.45, 2.2) : randRange(0.95, 1.45),
+        intensity: isL2 ? randRange(0.65, 1.0) : randRange(0.4, 0.72),
+      });
+    }
+
+    const flowStreaks = [];
+    const tiers = this.terraces?.length || 5;
+    const perTier = isL2 ? 9 : 6;
+    for (let t = 0; t < tiers; t++) {
+      for (let i = 0; i < perTier; i++) {
+        flowStreaks.push({
+          tier: t,
+          x: randRange(0, w),
+          yOffset: randRange(0.22, 0.78),
+          length: isL2 ? randRange(48, 108) : randRange(36, 82),
+          alpha: isL2 ? randRange(0.16, 0.34) : randRange(0.11, 0.24),
+          speedMult: randRange(0.75, 1.35),
+        });
+      }
+    }
+
+    return {
+      overallLevel: isL2 ? 0.44 : 0.32,
+      overallPressure: isL2 ? 0.42 : 0.24,
+      runoffIntensity: isL2 ? 0.72 : 0.38,
+      surgeBoost: 0,
+      runoffStreams,
+      flowStreaks,
+      splashDrops: [],
+      splashTimer: 0,
+    };
+  }
+
+  /**
+   * Triggers a temporary hydraulic pressure and runoff surge across the terraces (e.g., on gate unlock).
+   */
+  pulseWaterSurge(amount = 0.28) {
+    if (!this.waterSystem) return;
+    this.waterSystem.surgeBoost = Math.min(1, this.waterSystem.surgeBoost + amount);
+    if (this.terraces && this.terraces[0]) {
+      this.terraces[0].pressure = Math.min(1, this.terraces[0].pressure + amount * 0.7);
+      this.terraces[0].waterLevel = Math.min(0.95, this.terraces[0].waterLevel + amount * 0.25);
+    }
+  }
+
+  /**
+   * Advances flowing terrace water, rising levels, cross-terrace pressure transfer, and runoff splashes.
+   */
+  updateWaterSystem(dt) {
+    const ws = this.waterSystem;
+    if (!ws || !this.terraces || this.terraces.length === 0) return;
+
+    const isL2 = this.currentLevel === 2;
+    const { LOGICAL_WIDTH: w } = this.config;
+    const openRatio =
+      this.gates && this.gates.length > 0
+        ? this.gates.filter((g) => g.unlocked).length / this.gates.length
+        : 0;
+
+    // Heavier runoff and faster water rise in Level 2
+    const rainInflow = isL2 ? 0.022 : 0.009;
+    const gateBonus = openRatio * (isL2 ? 0.018 : 0.011);
+    const activeFactor = this.state === GAME_STATE.RUNNING ? 1 : 0.25;
+
+    ws.surgeBoost = Math.max(0, ws.surgeBoost - dt * 0.22);
+
+    let levelSum = 0;
+    let pressureSum = 0;
+    const count = this.terraces.length;
+
+    for (let i = 0; i < count; i++) {
+      const t = this.terraces[i];
+      if (typeof t.waterLevel !== "number") {
+        t.waterLevel = 0.34 + i * 0.04;
+        t.pressure = 0.22 + i * 0.04;
+        t.flowDir = i % 2 === 0 ? 1 : -1;
+        t.flowPhase = i * 1.25;
+        t.flowSpeed = 24 + i * 4;
+        t.overflowRate = 0;
+      }
+
+      // Gentle rising monsoon water level with soft natural equilibrium ceiling
+      const ceiling = isL2 ? 0.90 : 0.72;
+      const baseRise = (rainInflow + gateBonus * (i === 0 ? 1.4 : 0.8)) * activeFactor;
+      const equilibriumPull = (ceiling - t.waterLevel) * 0.032;
+      t.waterLevel = Math.max(0.18, Math.min(0.95, t.waterLevel + (baseRise + equilibriumPull) * dt));
+
+      // Hydraulic pressure reacts to water level, open gates, and surge impulses
+      const targetPressure = Math.min(
+        1,
+        (isL2 ? 0.26 : 0.12) +
+          t.waterLevel * (isL2 ? 0.56 : 0.42) +
+          openRatio * (isL2 ? 0.28 : 0.18) +
+          ws.surgeBoost * 0.45
+      );
+      t.pressure += (targetPressure - t.pressure) * Math.min(1, 2.2 * dt);
+
+      // Cross-terrace runoff movement from tier i down to tier i + 1
+      t.overflowRate = Math.max(0, (t.waterLevel - 0.32) * t.pressure * (isL2 ? 1.65 : 1.0));
+      if (i < count - 1) {
+        const next = this.terraces[i + 1];
+        const transfer = t.overflowRate * 0.025 * dt;
+        t.waterLevel = Math.max(0.18, t.waterLevel - transfer * 0.35);
+        next.waterLevel = Math.min(0.95, next.waterLevel + transfer);
+        next.pressure = Math.min(1, next.pressure + transfer * 1.6);
+      }
+
+      // Animated horizontal current phase & speed driven by pressure
+      t.flowSpeed = (isL2 ? 38 : 22) + t.pressure * (isL2 ? 64 : 34) + i * 3;
+      t.flowPhase += t.flowDir * t.flowSpeed * 0.045 * dt;
+
+      levelSum += t.waterLevel;
+      pressureSum += t.pressure;
+    }
+
+    ws.overallLevel = levelSum / count;
+    ws.overallPressure = pressureSum / count;
+    ws.runoffIntensity = Math.min(
+      1,
+      (isL2 ? 0.45 : 0.2) + ws.overallPressure * (isL2 ? 0.6 : 0.42) + ws.surgeBoost * 0.35
+    );
+
+    // Move drifting horizontal flow streaks across each terrace pool
+    for (const s of ws.flowStreaks) {
+      const t = this.terraces[s.tier];
+      if (!t) continue;
+      s.x += t.flowDir * t.flowSpeed * s.speedMult * dt;
+      if (s.x > w + s.length) s.x = -s.length;
+      else if (s.x < -s.length) s.x = w + s.length;
+    }
+
+    // Spawn fine runoff mist/splash droplets where streams hit lower terraces
+    ws.splashTimer -= dt * (isL2 ? 1.8 : 1.0) * (0.6 + ws.runoffIntensity);
+    if (ws.splashTimer <= 0) {
+      const stream =
+        ws.runoffStreams[Math.floor(Math.random() * ws.runoffStreams.length)];
+      const toTerrace = this.terraces[stream.toTier];
+      if (stream && toTerrace) {
+        const sx = stream.xNorm * w;
+        const sy = this.getTerraceTopY(toTerrace, sx) + 8;
+        ws.splashDrops.push({
+          x: sx + randRange(-stream.width * 0.6, stream.width * 0.6),
+          y: sy,
+          vx: randRange(-22, 22),
+          vy: randRange(-38, -16),
+          life: randRange(0.25, 0.5),
+          maxLife: 0.5,
+          radius: randRange(1.2, 2.6),
+        });
+        if (ws.splashDrops.length > (isL2 ? 64 : 36)) {
+          ws.splashDrops.shift();
+        }
+      }
+      ws.splashTimer = 0.09;
+    }
+
+    for (let i = ws.splashDrops.length - 1; i >= 0; i--) {
+      const d = ws.splashDrops[i];
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vy += 110 * dt;
+      d.life -= dt;
+      if (d.life <= 0) ws.splashDrops.splice(i, 1);
+    }
+  }
+
+  /**
    * Completes unlocking an acoustic gate, plays feedback, cascades momentum, and advances sequence.
    */
   finalizeGateUnlock(solvedIndex, chord) {
@@ -1977,6 +2162,7 @@ class GameEngine {
     if (newlyUnlocked) {
       gate.unlocked = true;
       gate.glowPulse = 1;
+      this.pulseWaterSurge(isL2 ? 0.34 : 0.22);
       const driveGear = this.gears[solvedIndex];
       if (driveGear) {
         driveGear.isPowered = true;
@@ -2420,6 +2606,7 @@ class GameEngine {
     this.victoryBannerAlpha = 0;
     this.networkAvgEnergy = 0;
     this.lastRippleHopCount = 0;
+    this.waterSystem = this.createWaterSystem();
     this.tutorial = this.createTutorial();
     this.noteParticles = [];
     this.clickIndicator = null;
@@ -2525,6 +2712,9 @@ class GameEngine {
         this.ripples[i] = this.createRipple();
       }
     }
+
+    // Update dynamic monsoon water levels, pressure, flow, and hillside runoff
+    this.updateWaterSystem(dt);
 
     // Subtle periodic cloud lightning
     this.nextLightningIn -= dt;
@@ -3007,6 +3197,7 @@ class GameEngine {
       this.drawGearSparks(ctx);
     }
     this.drawPaddyTerraces(ctx);
+    this.drawWaterRunoff(ctx);
     this.drawRipples(ctx);
     this.drawBells(ctx);
     if (this.currentLevel === 2) {
@@ -3026,6 +3217,7 @@ class GameEngine {
     }
     this.drawChordPuzzle(ctx);
     this.drawLevelObjective(ctx);
+    this.drawWaterLevelIndicator(ctx);
     if (this.currentLevel === 2) {
       this.drawNetworkTelemetry(ctx);
     } else {
@@ -4593,22 +4785,29 @@ class GameEngine {
 
   drawPaddyTerraces(ctx) {
     const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h, COLORS } = this.config;
+    const ws = this.waterSystem;
 
-    for (const terrace of this.terraces) {
+    for (let tierIdx = 0; tierIdx < this.terraces.length; tierIdx++) {
+      const terrace = this.terraces[tierIdx];
       const steps = 28;
+      const lvl = typeof terrace.waterLevel === "number" ? terrace.waterLevel : 0.4;
+      const pressure = typeof terrace.pressure === "number" ? terrace.pressure : 0.3;
+      const waveAmp = 1.4 + pressure * (this.currentLevel === 2 ? 3.2 : 1.9);
+      const riseOffset = (lvl - 0.35) * 14; // visually rises inside the terrace band
 
-      // Flooded water surface
+      // Flooded water surface with rising water level & subtle wave ripple
       const waterGrad = ctx.createLinearGradient(0, terrace.y - 25, 0, terrace.y + terrace.height);
-      waterGrad.addColorStop(0, COLORS.TERRACE_WATER_TOP);
+      waterGrad.addColorStop(0, pressure > 0.65 ? "#5a9a98" : COLORS.TERRACE_WATER_TOP);
       waterGrad.addColorStop(1, COLORS.TERRACE_WATER_BOTTOM);
 
       ctx.save();
       ctx.fillStyle = waterGrad;
-      ctx.globalAlpha = terrace.waterAlpha;
+      ctx.globalAlpha = Math.min(0.92, terrace.waterAlpha + lvl * 0.14);
       ctx.beginPath();
       for (let i = 0; i <= steps; i++) {
         const x = (i / steps) * w;
-        const y = this.getTerraceTopY(terrace, x);
+        const wave = Math.sin(x * 0.028 + (terrace.flowPhase || 0)) * waveAmp;
+        const y = this.getTerraceTopY(terrace, x) - riseOffset + wave;
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
@@ -4616,6 +4815,41 @@ class GameEngine {
       ctx.lineTo(0, h);
       ctx.closePath();
       ctx.fill();
+
+      // Luminous waterline meniscus foam shimmer showing rising level directly in the world
+      ctx.strokeStyle = `rgba(196, 238, 236, ${(0.18 + pressure * 0.24).toFixed(2)})`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const x = (i / steps) * w;
+        const wave = Math.sin(x * 0.028 + (terrace.flowPhase || 0)) * waveAmp;
+        const y = this.getTerraceTopY(terrace, x) - riseOffset + wave + 2;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      // Animated flowing horizontal water current streaks across this terrace section
+      if (ws && ws.flowStreaks) {
+        ctx.lineCap = "round";
+        for (const s of ws.flowStreaks) {
+          if (s.tier !== tierIdx) continue;
+          const sx = s.x;
+          const topY = this.getTerraceTopY(terrace, Math.max(0, Math.min(w, sx)));
+          const sy = topY + terrace.height * s.yOffset;
+          ctx.strokeStyle = `rgba(190, 240, 238, ${(s.alpha * (0.6 + pressure * 0.7)).toFixed(3)})`;
+          ctx.lineWidth = 1.1 + pressure * 1.1;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.quadraticCurveTo(
+            sx + s.length * 0.5,
+            sy + Math.sin(this.elapsedTime * 3 + sx * 0.02) * 2.2,
+            sx + s.length,
+            sy
+          );
+          ctx.stroke();
+        }
+      }
       ctx.restore();
 
       // Grassy curved ridge lip (bund)
@@ -4655,6 +4889,139 @@ class GameEngine {
       ctx.quadraticCurveTo(tuft.x + 4 + sway * 0.5, tuft.y - tuft.height * 0.45, tuft.x + 5 + sway, tuft.y - tuft.height * 0.82);
       ctx.stroke();
     }
+  }
+
+  /**
+   * Renders cascading monsoon runoff spillways flowing between terraces and splash mist droplets.
+   */
+  drawWaterRunoff(ctx) {
+    const ws = this.waterSystem;
+    if (!ws || !this.terraces || this.terraces.length < 2) return;
+    const { LOGICAL_WIDTH: w } = this.config;
+
+    ctx.save();
+    for (const stream of ws.runoffStreams) {
+      const fromT = this.terraces[stream.fromTier];
+      const toT = this.terraces[stream.toTier];
+      if (!fromT || !toT) continue;
+
+      const x = stream.xNorm * w;
+      const y0 = this.getTerraceTopY(fromT, x) + 4;
+      const y1 = this.getTerraceTopY(toT, x) + 12;
+      const flowAlpha = Math.min(0.68, (0.22 + ws.runoffIntensity * 0.42) * stream.intensity);
+      const sw = stream.width * (0.75 + ws.runoffIntensity * 0.55);
+
+      const grad = ctx.createLinearGradient(x, y0, x, y1);
+      grad.addColorStop(0, `rgba(176, 236, 236, ${(flowAlpha * 0.85).toFixed(2)})`);
+      grad.addColorStop(0.5, `rgba(116, 214, 212, ${flowAlpha.toFixed(2)})`);
+      grad.addColorStop(1, `rgba(218, 248, 248, ${(flowAlpha * 0.92).toFixed(2)})`);
+
+      ctx.fillStyle = grad;
+      ctx.fillRect(x - sw * 0.5, y0, sw, Math.max(8, y1 - y0));
+
+      // Animated falling foam streaks inside each runoff spillway
+      ctx.strokeStyle = `rgba(232, 252, 252, ${(flowAlpha * 0.9).toFixed(2)})`;
+      ctx.lineWidth = 1.4;
+      const dashOffset = (this.elapsedTime * 75 * stream.speed + stream.phase * 10) % 16;
+      ctx.setLineDash([6, 10]);
+      ctx.lineDashOffset = -dashOffset;
+      ctx.beginPath();
+      ctx.moveTo(x, y0);
+      ctx.lineTo(x, y1);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Mist & splash droplets at runoff impact pools
+    for (const d of ws.splashDrops) {
+      const a = Math.max(0, d.life / d.maxLife);
+      ctx.globalAlpha = a * 0.72;
+      ctx.fillStyle = "#dcf8f8";
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Renders the vertical bronze Water-Level & Pressure indicator gauge on the left edge.
+   */
+  drawWaterLevelIndicator(ctx) {
+    if (this.state !== GAME_STATE.RUNNING || !this.waterSystem) return;
+    const ws = this.waterSystem;
+    const x = 18;
+    const y = 420;
+    const w = 54;
+    const h = 192;
+
+    const lvl = Math.max(0, Math.min(1, ws.overallLevel));
+    const press = Math.max(0, Math.min(1, ws.overallPressure));
+    const pressLabel =
+      press >= 0.78 ? "SURGE" : press >= 0.56 ? "HIGH" : press >= 0.34 ? "MOD" : "LOW";
+    const pressColor =
+      press >= 0.78 ? "#ff9b8f" : press >= 0.56 ? "#f6df9f" : "#7ae8d6";
+
+    ctx.save();
+    // Frosted housing
+    ctx.fillStyle = "rgba(9, 24, 30, 0.70)";
+    ctx.strokeStyle = press >= 0.75 ? "rgba(255, 155, 143, 0.55)" : "rgba(122, 232, 214, 0.34)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 11);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(218, 236, 240, 0.85)";
+    ctx.font = '700 8.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText("WATER", x + w / 2, y + 12);
+
+    // Vertical tank track
+    const barX = x + 15;
+    const barY = y + 24;
+    const barW = 14;
+    const barH = 114;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.10)";
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, barH, 6);
+    ctx.fill();
+
+    // Rising water fill inside gauge
+    const fillH = Math.max(4, barH * lvl);
+    const fillGrad = ctx.createLinearGradient(0, barY + barH - fillH, 0, barY + barH);
+    fillGrad.addColorStop(0, press >= 0.72 ? "#f6df9f" : "#7ae8d6");
+    fillGrad.addColorStop(1, "#2f7476");
+    ctx.fillStyle = fillGrad;
+    ctx.beginPath();
+    ctx.roundRect(barX, barY + barH - fillH, barW, fillH, 6);
+    ctx.fill();
+
+    // Per-terrace tiny tick pips beside the tank (reflects each tier's live water level)
+    for (let i = 0; i < this.terraces.length; i++) {
+      const ty = barY + barH - (i + 0.5) * (barH / this.terraces.length);
+      const tLvl = this.terraces[i].waterLevel || 0;
+      ctx.fillStyle = tLvl > 0.65 ? "#f6df9f" : "#7ae8d6";
+      ctx.beginPath();
+      ctx.roundRect(barX + barW + 4, ty - 2, 4 + tLvl * 10, 3.5, 2);
+      ctx.fill();
+    }
+
+    // Percentage & Pressure status
+    ctx.fillStyle = "#f1f7f6";
+    ctx.font = '700 10.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(`${Math.round(lvl * 100)}%`, x + w / 2, y + 152);
+
+    ctx.fillStyle = pressColor;
+    ctx.font = '700 8.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(pressLabel, x + w / 2, y + 168);
+
+    ctx.fillStyle = "rgba(218, 236, 240, 0.55)";
+    ctx.font = '600 7.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(this.currentLevel === 2 ? "RUNOFF 2×" : "RUNOFF 1×", x + w / 2, y + 181);
+
+    ctx.restore();
   }
 
   drawRipples(ctx) {
