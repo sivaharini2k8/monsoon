@@ -1147,27 +1147,85 @@ class GameEngine {
   }
 
   /**
+   * Returns the active Level 2 mechanical rule for the current sequence step, or null on Level 1.
+   */
+  getActiveGateRule() {
+    if (this.currentLevel !== 2) return null;
+    const rules = this.config.LEVEL_2.GATE_RULES;
+    return rules[Math.min(this.sequenceStep, rules.length - 1)] || null;
+  }
+
+  /**
+   * Returns the active target gate object.
+   */
+  getActiveGate() {
+    return this.gates[this.activeChordIndex] || null;
+  }
+
+  /**
+   * Returns true if the given puzzle ring's phase notch is inside the top Resonance Window.
+   */
+  isRingAligned(ring) {
+    if (!ring) return true;
+    const target = -Math.PI / 2;
+    let diff = (ring.phase - target) % (Math.PI * 2);
+    if (diff > Math.PI) diff -= Math.PI * 2;
+    if (diff < -Math.PI) diff += Math.PI * 2;
+    return Math.abs(diff) <= this.config.LEVEL_2.RING_ALIGN_HALF_ARC;
+  }
+
+  /**
+   * Returns true if a puzzle ring has enough rotational/harmonic energy.
+   */
+  isRingEnergized(ring) {
+    if (!ring) return false;
+    return ring.harmonized || ring.charge >= 0.34 || ring.avgSpeed >= 0.42;
+  }
+
+  /**
    * Creates multiple acoustic sluice gates linked 1-to-1 with the active level's chords.
    */
   createGates() {
-    const chords = this.getLevelConfig().CHORDS;
+    const lvl = this.getLevelConfig();
+    const chords = lvl.CHORDS;
     const count = chords.length;
-    const startX = count > 5 ? 215 : 330;
-    const endX = count > 5 ? 1065 : 1070;
+    const isL2 = this.currentLevel === 2;
+    const startX = isL2 ? 215 : 330;
+    const endX = isL2 ? 1065 : 1070;
     const spacing = count > 1 ? (endX - startX) / (count - 1) : 0;
-    return chords.map((chord, index) => ({
-      id: `gate-${index + 1}`,
-      chordIndex: index,
-      chordName: chord.name,
-      label: `Gate ${index + 1}`,
-      x: startX + index * spacing,
-      y: 382 + Math.sin((index / Math.max(1, count - 1)) * Math.PI) * -10,
-      width: 56,
-      height: 52,
-      unlocked: false,
-      openProgress: 0, // 0 = closed, 1 = fully open
-      glowPulse: 0,
-    }));
+    const l2Y = [296, 286, 278, 278, 286, 296];
+
+    return chords.map((chord, index) => {
+      const rule = isL2
+        ? lvl.GATE_RULES.find((r) => r.gateIndex === index) || null
+        : null;
+      const sequenceOrder = isL2 ? lvl.GATE_SEQUENCE.indexOf(index) : index;
+      return {
+        id: `gate-${index + 1}`,
+        chordIndex: index,
+        chordName: chord.name,
+        label: `Gate ${index + 1}`,
+        sequenceOrder,
+        ringIndex: rule ? rule.ringIndex : -1,
+        requiredSpeed: rule ? rule.minSpeed : 0,
+        rule,
+        x: startX + index * spacing,
+        y: isL2
+          ? l2Y[index]
+          : 382 + Math.sin((index / Math.max(1, count - 1)) * Math.PI) * -10,
+        width: isL2 ? 52 : 56,
+        height: isL2 ? 48 : 52,
+        unlocked: false,
+        armed: false,
+        armTimer: 0,
+        chordSolved: false,
+        latchProgress: 0, // 0..1 filled while drive gear & rings meet requirements
+        previewOpen: 0, // partial shutter lift proportional to gear rotation
+        openProgress: 0, // 0 = closed, 1 = fully open
+        glowPulse: 0,
+        recoilTimer: 0,
+      };
+    });
   }
 
   /**
@@ -1222,67 +1280,601 @@ class GameEngine {
 
   /**
    * Creates interlocking bronze sluice gears linked to the acoustic gates.
+   * On Level 2, builds a 12-gear interconnected network with 3 neighboring puzzle rings.
    */
   createGears() {
-    const radii = [22, 18, 22, 18, 22];
-    const teeth = [10, 8, 10, 8, 10];
-    return this.gates.map((gate, i) => ({
-      id: `gear-${i + 1}`,
-      gateIndex: i,
-      x: gate.x,
-      y: gate.y + 18,
-      radius: radii[i],
-      teeth: teeth[i],
-      angle: i * 0.35,
-      angularVel: 0,
-      direction: i % 2 === 0 ? 1 : -1,
-      isPowered: false,
-      pulse: 0,
-    }));
+    if (this.currentLevel !== 2) {
+      this.gearLinks = [];
+      this.puzzleRings = [];
+      this.ringBridges = [];
+      const radii = [22, 18, 22, 18, 22];
+      const teeth = [10, 8, 10, 8, 10];
+      return this.gates.map((gate, i) => ({
+        id: `gear-${i + 1}`,
+        gateIndex: i,
+        role: "gate",
+        label: `G${i + 1}`,
+        ringIndex: -1,
+        x: gate.x,
+        y: gate.y + 18,
+        radius: radii[i] || 20,
+        teeth: teeth[i] || 10,
+        angle: i * 0.35,
+        angularVel: 0,
+        direction: i % 2 === 0 ? 1 : -1,
+        inertia: 1,
+        energy: 0,
+        isPowered: false,
+        pulse: 0,
+        recoilTimer: 0,
+        hopGlow: 0,
+        isHovered: false,
+      }));
+    }
+
+    // Level 2: 6 Primary Gate Gears (0..5), 3 Upper Relays (6..8), 3 Lower Couplers (9..11)
+    const gateSpecs = [
+      { radius: 22, teeth: 12, dir: 1,  ring: 0, yOff: 36 },
+      { radius: 19, teeth: 10, dir: 1,  ring: 0, yOff: 36 },
+      { radius: 22, teeth: 12, dir: -1, ring: 1, yOff: 36 },
+      { radius: 22, teeth: 12, dir: -1, ring: 1, yOff: 36 },
+      { radius: 19, teeth: 10, dir: 1,  ring: 2, yOff: 36 },
+      { radius: 22, teeth: 12, dir: 1,  ring: 2, yOff: 36 },
+    ];
+
+    const gears = this.gates.map((gate, i) => {
+      const s = gateSpecs[i];
+      return {
+        id: `gear-${i + 1}`,
+        gateIndex: i,
+        role: "gate",
+        label: `G${i + 1}`,
+        ringIndex: s.ring,
+        x: gate.x,
+        y: gate.y + s.yOff,
+        radius: s.radius,
+        teeth: s.teeth,
+        angle: i * 0.32,
+        angularVel: 0,
+        direction: s.dir,
+        inertia: (s.radius / 20) * (s.radius / 20),
+        energy: 0,
+        isPowered: false,
+        pulse: 0,
+        recoilTimer: 0,
+        hopGlow: 0,
+        isHovered: false,
+      };
+    });
+
+    // Upper Relay / Idler Gears + Central Observatory Flywheel (indices 6, 7, 8)
+    const relays = [
+      { id: "relay-w", label: "RW", x: 300, y: 256, radius: 18, teeth: 10, dir: -1, ring: 0, role: "relay" },
+      { id: "flywheel-c", label: "FW", x: 640, y: 242, radius: 26, teeth: 14, dir: 1, ring: 1, role: "flywheel" },
+      { id: "relay-e", label: "RE", x: 980, y: 256, radius: 18, teeth: 10, dir: -1, ring: 2, role: "relay" },
+    ];
+    relays.forEach((r, idx) => {
+      gears.push({
+        id: r.id,
+        gateIndex: -1,
+        role: r.role,
+        label: r.label,
+        ringIndex: r.ring,
+        x: r.x,
+        y: r.y,
+        radius: r.radius,
+        teeth: r.teeth,
+        angle: idx * 0.48,
+        angularVel: 0,
+        direction: r.dir,
+        inertia: (r.radius / 20) * (r.radius / 20) * (r.role === "flywheel" ? 1.35 : 0.85),
+        energy: 0,
+        isPowered: false,
+        pulse: 0,
+        recoilTimer: 0,
+        hopGlow: 0,
+        isHovered: false,
+      });
+    });
+
+    // Lower Aqueduct Coupler Pinions (indices 9, 10, 11)
+    const couplers = [
+      { id: "coupler-w", label: "CW", x: 300, y: 358, radius: 15, teeth: 8, dir: -1, ring: 0 },
+      { id: "coupler-c", label: "CC", x: 640, y: 350, radius: 17, teeth: 9, dir: 1,  ring: 1 },
+      { id: "coupler-e", label: "CE", x: 980, y: 358, radius: 15, teeth: 8, dir: -1, ring: 2 },
+    ];
+    couplers.forEach((c, idx) => {
+      gears.push({
+        id: c.id,
+        gateIndex: -1,
+        role: "coupler",
+        label: c.label,
+        ringIndex: c.ring,
+        x: c.x,
+        y: c.y,
+        radius: c.radius,
+        teeth: c.teeth,
+        angle: idx * 0.62,
+        angularVel: 0,
+        direction: c.dir,
+        inertia: (c.radius / 20) * (c.radius / 20) * 0.72,
+        energy: 0,
+        isPowered: false,
+        pulse: 0,
+        recoilTimer: 0,
+        hopGlow: 0,
+        isHovered: false,
+      });
+    });
+
+    // Kinematically consistent network links:
+    // "mesh" connects opposite spin directions (-ratio); "belt" connects same direction (+ratio).
+    this.gearLinks = [
+      // West Basin Ring (W)
+      { from: 0, to: 9, type: "mesh", stiffness: 1.0, efficiency: 0.92, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 9, to: 1, type: "mesh", stiffness: 1.0, efficiency: 0.92, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 0, to: 6, type: "mesh", stiffness: 0.96, efficiency: 0.90, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 1, to: 6, type: "mesh", stiffness: 0.96, efficiency: 0.90, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 9, to: 6, type: "belt", stiffness: 0.88, efficiency: 0.88, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      // Central Observatory Ring (C)
+      { from: 2, to: 10, type: "mesh", stiffness: 1.0, efficiency: 0.92, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 10, to: 3, type: "mesh", stiffness: 1.0, efficiency: 0.92, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 2, to: 7, type: "mesh", stiffness: 1.0, efficiency: 0.93, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 3, to: 7, type: "mesh", stiffness: 1.0, efficiency: 0.93, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 10, to: 7, type: "belt", stiffness: 0.90, efficiency: 0.90, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      // East Ridge Ring (E)
+      { from: 4, to: 11, type: "mesh", stiffness: 1.0, efficiency: 0.92, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 11, to: 5, type: "mesh", stiffness: 1.0, efficiency: 0.92, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 4, to: 8, type: "mesh", stiffness: 0.96, efficiency: 0.90, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 5, to: 8, type: "mesh", stiffness: 0.96, efficiency: 0.90, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      { from: 11, to: 8, type: "belt", stiffness: 0.88, efficiency: 0.88, bridge: -1, beltOffset: 0, flowAlpha: 0 },
+      // Inter-ring Cross-Bridges (boosted when neighboring puzzle rings resonate)
+      { from: 1, to: 2, type: "mesh", stiffness: 0.92, efficiency: 0.86, bridge: 0, beltOffset: 0, flowAlpha: 0 },
+      { from: 6, to: 7, type: "mesh", stiffness: 0.90, efficiency: 0.88, bridge: 0, beltOffset: 0, flowAlpha: 0 },
+      { from: 3, to: 4, type: "mesh", stiffness: 0.92, efficiency: 0.86, bridge: 1, beltOffset: 0, flowAlpha: 0 },
+      { from: 7, to: 8, type: "mesh", stiffness: 0.90, efficiency: 0.88, bridge: 1, beltOffset: 0, flowAlpha: 0 },
+    ];
+
+    // 3 Neighboring Interlocking Harmonic Puzzle Rings
+    this.puzzleRings = [
+      {
+        id: "ring-w",
+        code: "W",
+        name: "West Basin Ring",
+        x: 300,
+        y: 307,
+        rx: 132,
+        ry: 76,
+        gearIndices: [0, 1, 6, 9],
+        gateIndices: [0, 1],
+        neighborIndices: [1],
+        phase: -Math.PI / 2 - 0.35,
+        spinDir: 1,
+        charge: 0,
+        avgSpeed: 0,
+        resonance: 0,
+        wasAligned: false,
+        aligned: false,
+        harmonized: false,
+        pulse: 0,
+        isHovered: false,
+      },
+      {
+        id: "ring-c",
+        code: "C",
+        name: "Central Observatory Ring",
+        x: 640,
+        y: 298,
+        rx: 148,
+        ry: 82,
+        gearIndices: [2, 3, 7, 10],
+        gateIndices: [2, 3],
+        neighborIndices: [0, 2],
+        phase: -Math.PI / 2 + 1.15,
+        spinDir: -1,
+        charge: 0,
+        avgSpeed: 0,
+        resonance: 0,
+        wasAligned: false,
+        aligned: false,
+        harmonized: false,
+        pulse: 0,
+        isHovered: false,
+      },
+      {
+        id: "ring-e",
+        code: "E",
+        name: "East Ridge Ring",
+        x: 980,
+        y: 307,
+        rx: 132,
+        ry: 76,
+        gearIndices: [4, 5, 8, 11],
+        gateIndices: [4, 5],
+        neighborIndices: [1],
+        phase: -Math.PI / 2 + 2.1,
+        spinDir: 1,
+        charge: 0,
+        avgSpeed: 0,
+        resonance: 0,
+        wasAligned: false,
+        aligned: false,
+        harmonized: false,
+        pulse: 0,
+        isHovered: false,
+      },
+    ];
+
+    // Shared bridge nodes linking neighboring puzzle rings
+    this.ringBridges = [
+      { id: "bridge-wc", leftRing: 0, rightRing: 1, x: 462, y: 303, active: false, energy: 0, pulse: 0, isHovered: false },
+      { id: "bridge-ce", leftRing: 1, rightRing: 2, x: 818, y: 303, active: false, energy: 0, pulse: 0, isHovered: false },
+    ];
+
+    return gears;
+  }
+
+  /**
+   * Returns an adjacency list of gear link records for BFS wave propagation.
+   */
+  getGearAdjacency(index) {
+    const out = [];
+    for (let i = 0; i < this.gearLinks.length; i++) {
+      const link = this.gearLinks[i];
+      if (link.from === index) out.push({ linkIndex: i, next: link.to, link });
+      else if (link.to === index) out.push({ linkIndex: i, next: link.from, link });
+    }
+    return out;
+  }
+
+  /**
+   * Spawns a curved acoustic tether arc from a bell up to a gear or ring target.
+   */
+  spawnSoundArc(bell, targetX, targetY, color, kind = "match") {
+    this.soundArcs.push({
+      x0: bell.x,
+      y0: bell.y - 26 * bell.size,
+      x1: targetX,
+      y1: targetY,
+      cx: (bell.x + targetX) * 0.5,
+      cy: Math.min(bell.y - 60, targetY) - (kind === "surge" ? 58 : 34),
+      color,
+      kind,
+      life: kind === "surge" ? 0.72 : 0.48,
+      maxLife: kind === "surge" ? 0.72 : 0.48,
+    });
+  }
+
+  /**
+   * Spawns metallic bronze contact or recoil sparks at a given canvas coordinate.
+   */
+  spawnGearSparks(x, y, color = "#ffe6a6", count = 6) {
+    for (let i = 0; i < count; i++) {
+      const ang = randRange(0, Math.PI * 2);
+      const spd = randRange(36, 118);
+      this.gearSparks.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 20,
+        color,
+        radius: randRange(1.4, 2.8),
+        life: randRange(0.28, 0.55),
+        maxLife: 0.55,
+      });
+    }
+    if (this.gearSparks.length > 96) {
+      this.gearSparks.splice(0, this.gearSparks.length - 96);
+    }
+  }
+
+  /**
+   * Spawns a concentric harmonic ripple around a puzzle ring and optionally jumps to neighbors.
+   */
+  spawnRingRipple(ringIndex, color = "#f6df9f", propagate = false) {
+    const ring = this.puzzleRings[ringIndex];
+    if (!ring) return;
+    ring.pulse = Math.max(ring.pulse, 1);
+    this.ringRipples.push({
+      x: ring.x,
+      y: ring.y,
+      rx: ring.rx,
+      ry: ring.ry,
+      expand: 0,
+      color,
+      life: 0.65,
+      maxLife: 0.65,
+    });
+    if (propagate) {
+      for (const nIdx of ring.neighborIndices) {
+        const neighbor = this.puzzleRings[nIdx];
+        if (!neighbor) continue;
+        neighbor.charge = Math.min(1, neighbor.charge + 0.16);
+        neighbor.pulse = Math.max(neighbor.pulse, 0.68);
+        const bridge = this.ringBridges.find(
+          (b) =>
+            (b.leftRing === ringIndex && b.rightRing === nIdx) ||
+            (b.rightRing === ringIndex && b.leftRing === nIdx)
+        );
+        if (bridge) {
+          bridge.pulse = 1;
+          this.spawnGearSparks(bridge.x, bridge.y, "#7ae8d6", 7);
+        }
+        this.ringRipples.push({
+          x: neighbor.x,
+          y: neighbor.y,
+          rx: neighbor.rx,
+          ry: neighbor.ry,
+          expand: -8,
+          color: "#7ae8d6",
+          life: 0.72,
+          maxLife: 0.72,
+        });
+      }
+    }
+  }
+
+  /**
+   * Launches multi-hop momentum pulse packets across the interconnected gear network (BFS).
+   */
+  spawnMomentumWave(sourceIndex, baseEnergy, color = "#f6df9f", maxHops = 4) {
+    if (this.currentLevel !== 2 || !this.gearLinks.length) return 0;
+    const visited = new Set([sourceIndex]);
+    const queue = [{ index: sourceIndex, hop: 0, energy: baseEnergy }];
+    let maxReachedHop = 0;
+
+    while (queue.length > 0) {
+      const node = queue.shift();
+      if (node.hop >= maxHops) continue;
+
+      const neighbors = this.getGearAdjacency(node.index);
+      for (const edge of neighbors) {
+        if (visited.has(edge.next)) continue;
+        visited.add(edge.next);
+
+        const bridgeBoost =
+          edge.link.bridge >= 0 && this.ringBridges[edge.link.bridge]?.active ? 1.09 : 1.0;
+        const hopEnergy = node.energy * edge.link.efficiency * bridgeBoost * 0.84;
+        if (hopEnergy < 0.18) continue;
+
+        maxReachedHop = Math.max(maxReachedHop, node.hop + 1);
+        edge.link.flowAlpha = Math.max(edge.link.flowAlpha, Math.min(1, hopEnergy));
+
+        this.momentumPulses.push({
+          linkIndex: edge.linkIndex,
+          fromIndex: node.index,
+          toIndex: edge.next,
+          progress: 0,
+          speed: 2.8 + node.hop * 0.25,
+          delay: node.hop * 0.085,
+          energy: hopEnergy,
+          hop: node.hop + 1,
+          color: node.hop >= 2 ? "#7ae8d6" : color,
+        });
+
+        queue.push({ index: edge.next, hop: node.hop + 1, energy: hopEnergy });
+      }
+    }
+
+    this.lastRippleHopCount = maxReachedHop;
+    return maxReachedHop;
   }
 
   /**
    * Applies a rotational momentum impulse to a gear and ripples into neighbors.
    */
-  impulseGear(index, amount) {
+  impulseGear(index, amount, options = {}) {
     const gear = this.gears[index];
     if (!gear) return;
-    gear.angularVel += gear.direction * amount;
+    const maxSpeed = 2.65;
+    gear.angularVel = Math.max(
+      -maxSpeed,
+      Math.min(maxSpeed, gear.angularVel + gear.direction * (amount / (gear.inertia || 1)))
+    );
     gear.pulse = 1;
-    // Slight immediate ripple to adjacent gears
-    if (this.gears[index - 1]) this.gears[index - 1].angularVel += this.gears[index - 1].direction * amount * 0.55;
-    if (this.gears[index + 1]) this.gears[index + 1].angularVel += this.gears[index + 1].direction * amount * 0.55;
+    gear.hopGlow = Math.max(gear.hopGlow, 0.9);
+
+    if (this.currentLevel !== 2) {
+      // Level 1 simple neighboring ripple (unchanged)
+      if (this.gears[index - 1]) this.gears[index - 1].angularVel += this.gears[index - 1].direction * amount * 0.55;
+      if (this.gears[index + 1]) this.gears[index + 1].angularVel += this.gears[index + 1].direction * amount * 0.55;
+      return;
+    }
+
+    // Level 2: charge coupled puzzle ring & trigger multi-node momentum wave
+    const ring = this.puzzleRings[gear.ringIndex];
+    if (ring) {
+      ring.charge = Math.min(1, ring.charge + amount * 0.11);
+      ring.pulse = Math.max(ring.pulse, Math.min(1, 0.45 + amount * 0.18));
+    }
+
+    if (!options.silentSparks) {
+      this.spawnGearSparks(gear.x, gear.y, options.color || "#ffe6a6", options.sparks || 6);
+    }
+
+    if (amount >= 0.45 && options.wave !== false) {
+      this.spawnMomentumWave(index, Math.min(1.4, amount * 0.34), options.color || "#f6df9f", options.maxHops || 4);
+    }
   }
 
   /**
-   * Triggers Level 1 completion state, victory particles, and celebratory arpeggio.
+   * Manual crank/resonance pulse for Level 2 gears, rings, and bridges (click or F key).
+   */
+  crankGearOrRing(gearIndex = -1, ringIndex = -1, bridgeIndex = -1) {
+    if (this.currentLevel !== 2 || this.state !== GAME_STATE.RUNNING) return false;
+    const now = performance.now();
+    if (now - this.lastCrankAt < 180) return false;
+    this.lastCrankAt = now;
+
+    if (bridgeIndex >= 0 && this.ringBridges[bridgeIndex]) {
+      const bridge = this.ringBridges[bridgeIndex];
+      bridge.pulse = 1;
+      const left = this.puzzleRings[bridge.leftRing];
+      const right = this.puzzleRings[bridge.rightRing];
+      if (left) {
+        left.charge = Math.min(1, left.charge + 0.28);
+        left.phase += left.spinDir * 0.28;
+        this.impulseGear(left.gearIndices[2], 0.95, { color: "#7ae8d6", maxHops: 4 });
+        this.spawnRingRipple(bridge.leftRing, "#7ae8d6", false);
+      }
+      if (right) {
+        right.charge = Math.min(1, right.charge + 0.28);
+        right.phase += right.spinDir * 0.28;
+        this.impulseGear(right.gearIndices[2], 0.95, { color: "#7ae8d6", maxHops: 4 });
+        this.spawnRingRipple(bridge.rightRing, "#7ae8d6", false);
+      }
+      this.spawnGearSparks(bridge.x, bridge.y, "#7ae8d6", 11);
+      this.playGearCrankSound(1.25);
+      this.refreshArmedGateTimer();
+      this.showChordFeedback("⇄ Bridge Surge — Neighboring Rings Synchronized!", "progress");
+      return true;
+    }
+
+    if (gearIndex >= 0 && this.gears[gearIndex]) {
+      const gear = this.gears[gearIndex];
+      this.impulseGear(gearIndex, gear.role === "flywheel" ? 1.55 : 1.15, { color: "#f6df9f", maxHops: 4, sparks: 8 });
+      const ring = this.puzzleRings[gear.ringIndex];
+      if (ring) {
+        ring.charge = Math.min(1, ring.charge + 0.18);
+        ring.phase += ring.spinDir * 0.22;
+        this.spawnRingRipple(gear.ringIndex, "#f6df9f", true);
+      }
+      this.playGearCrankSound(gear.energy + 0.4);
+      this.refreshArmedGateTimer();
+      return true;
+    }
+
+    if (ringIndex >= 0 && this.puzzleRings[ringIndex]) {
+      const ring = this.puzzleRings[ringIndex];
+      ring.charge = Math.min(1, ring.charge + 0.24);
+      // Gentle phase assist nudges ring toward the top Resonance Window when cranked
+      const target = -Math.PI / 2;
+      let diff = (target - ring.phase) % (Math.PI * 2);
+      if (diff > Math.PI) diff -= Math.PI * 2;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      ring.phase += Math.abs(diff) < 0.35 ? diff : Math.sign(diff) * 0.36;
+      const relayIdx = ring.gearIndices[2] ?? ring.gearIndices[0];
+      this.impulseGear(relayIdx, 1.18, { color: "#f6df9f", maxHops: 4, sparks: 9 });
+      this.spawnRingRipple(ringIndex, "#f6df9f", true);
+      this.playGearCrankSound(0.95);
+      this.refreshArmedGateTimer();
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * Keyboard shortcut (F) in Level 2: pumps torque & nudges alignment for the active gate/ring.
+   */
+  crankActiveMechanism() {
+    const rule = this.getActiveGateRule();
+    if (!rule) return;
+    const gate = this.gates[rule.gateIndex];
+    const targetRing = this.puzzleRings[rule.ringIndex];
+    if (gate && gate.armed && rule.alignWindow && targetRing && !this.isRingAligned(targetRing)) {
+      this.crankGearOrRing(-1, rule.ringIndex, -1);
+      this.showChordFeedback(`◎ Nudged ${targetRing.name} toward resonance`, "progress");
+    } else if (rule.mode === "finale") {
+      // On finale, pumping boosts both the central flywheel and East ring bridge
+      this.crankGearOrRing(-1, -1, 1);
+      if (this.puzzleRings[0]) this.puzzleRings[0].charge = Math.min(1, this.puzzleRings[0].charge + 0.16);
+    } else {
+      this.crankGearOrRing(rule.gateIndex, rule.ringIndex, -1);
+      this.showChordFeedback(`⚙ Cranked ${gate ? gate.label : "Network"} Drive (+torque)`, "progress");
+    }
+  }
+
+  /**
+   * Extends the armed latch timer gently whenever the player keeps pumping momentum.
+   */
+  refreshArmedGateTimer() {
+    const activeGate = this.getActiveGate();
+    if (activeGate && activeGate.armed) {
+      activeGate.armTimer = Math.min(
+        this.config.LEVEL_2.ARM_DURATION,
+        activeGate.armTimer + 2.1
+      );
+    }
+  }
+
+  /**
+   * Hit-tests Level 2 gears, ring bridges, and puzzle ring hoops (returns descriptor or null).
+   */
+  hitTestMechanism(x, y) {
+    if (this.currentLevel !== 2) return null;
+
+    // 1. Gears first
+    for (let i = 0; i < this.gears.length; i++) {
+      const g = this.gears[i];
+      if (Math.hypot(x - g.x, y - g.y) <= g.radius + 12) {
+        return { kind: "gear", index: i, item: g };
+      }
+    }
+
+    // 2. Shared bridge nodes between neighboring rings
+    for (let i = 0; i < this.ringBridges.length; i++) {
+      const b = this.ringBridges[i];
+      if (Math.hypot(x - b.x, y - b.y) <= 24) {
+        return { kind: "bridge", index: i, item: b };
+      }
+    }
+
+    // 3. Puzzle ring hoops (near ellipse perimeter)
+    for (let i = 0; i < this.puzzleRings.length; i++) {
+      const r = this.puzzleRings[i];
+      const nx = (x - r.x) / r.rx;
+      const ny = (y - r.y) / r.ry;
+      const norm = Math.hypot(nx, ny);
+      if (norm >= 0.80 && norm <= 1.22) {
+        return { kind: "ring", index: i, item: r };
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Triggers level completion state, victory particles, and celebratory arpeggio.
    */
   triggerVictory() {
+    const isL2 = this.currentLevel === 2;
+    const token = this.runToken;
     this.levelCompleted = true;
     this.victoryBannerAlpha = 0;
-    this.showChordFeedback("✦ Level 1 Complete — Sanctuary in Harmony!", "match");
+    this.showChordFeedback(
+      isL2
+        ? "✦ Level 2 Complete — Observatory in Resonance!"
+        : "✦ Level 1 Complete — Sanctuary in Harmony!",
+      "match"
+    );
 
     // Persist level unlock & best score to localStorage
-    this.progress.level1Completed = true;
-    this.progress.unlockedLevel = Math.max(this.progress.unlockedLevel, 2);
-    this.progress.level1BestScore = Math.max(this.progress.level1BestScore, this.score);
+    if (isL2) {
+      this.progress.level2Completed = true;
+      this.progress.level2BestScore = Math.max(this.progress.level2BestScore, this.score);
+    } else {
+      this.progress.level1Completed = true;
+      this.progress.unlockedLevel = Math.max(this.progress.unlockedLevel, 2);
+      this.progress.level1BestScore = Math.max(this.progress.level1BestScore, this.score);
+    }
     this.saveProgress();
 
-    // Show the dedicated Level 1 Victory Screen after a short celebratory beat
+    // Show the dedicated Victory Screen after a short celebratory beat
     window.setTimeout(() => {
-      if (this.levelCompleted && this.state === GAME_STATE.RUNNING) {
+      if (this.runToken === token && this.levelCompleted && this.state === GAME_STATE.RUNNING) {
         this.showVictoryScreen();
       }
     }, 950);
 
     // Spawn rising golden chime-spark particles across the terraces
     const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h } = this.config;
-    this.victoryParticles = Array.from({ length: 42 }, () => ({
+    this.victoryParticles = Array.from({ length: isL2 ? 60 : 42 }, () => ({
       x: randRange(120, w - 120),
       y: randRange(h * 0.48, h * 0.92),
       vx: randRange(-18, 18),
-      vy: randRange(-65, -28),
-      radius: randRange(2.2, 5),
+      vy: randRange(-72, -28),
+      radius: randRange(2.2, 5.2),
       color: Math.random() > 0.45 ? "#f6df9f" : "#7ae8d6",
       alpha: randRange(0.65, 1),
       phase: randRange(0, Math.PI * 2),
@@ -1292,10 +1884,10 @@ class GameEngine {
     if (this.soundEnabled) {
       this.bells.forEach((bell, i) => {
         window.setTimeout(() => {
-          if (this.soundEnabled && this.state === GAME_STATE.RUNNING) {
+          if (this.runToken === token && this.soundEnabled && this.state === GAME_STATE.RUNNING) {
             this.playBellTone(bell.freq);
           }
-        }, 120 + i * 95);
+        }, 120 + i * 90);
       });
     }
   }
@@ -1321,78 +1913,275 @@ class GameEngine {
   }
 
   /**
+   * Evaluates whether a Level 2 gate satisfies all coordinated mechanical conditions right now.
+   */
+  checkGateMechanicalReady(gate) {
+    if (!gate || !gate.rule) return { ready: true, reason: "" };
+    const gear = this.gears[gate.chordIndex];
+    const flywheel = this.gears[7];
+    const rule = gate.rule;
+
+    const gearSpeed = gear ? Math.abs(gear.angularVel) : 0;
+    const effectiveSpeed =
+      rule.mode === "finale" || rule.gateIndex === 3
+        ? Math.max(gearSpeed, flywheel ? Math.abs(flywheel.angularVel) : 0)
+        : gearSpeed;
+
+    if (effectiveSpeed < rule.minSpeed) {
+      return {
+        ready: false,
+        reason: `Spin ${gate.label} gear (${effectiveSpeed.toFixed(2)}/${rule.minSpeed.toFixed(2)}) — press F or click gear`,
+      };
+    }
+
+    for (const rIdx of rule.requireRings) {
+      const ring = this.puzzleRings[rIdx];
+      if (!this.isRingEnergized(ring)) {
+        return {
+          ready: false,
+          reason: `Energize ${ring.name} (${Math.round(ring.charge * 100)}%) — click ring or press F`,
+        };
+      }
+    }
+
+    if (rule.alignWindow) {
+      const ring = this.puzzleRings[rule.ringIndex];
+      if (!this.isRingAligned(ring)) {
+        return {
+          ready: false,
+          reason: `Align ${ring.name} notch into top window — press F or click ring`,
+        };
+      }
+    }
+
+    return { ready: true, reason: "" };
+  }
+
+  /**
+   * Completes unlocking an acoustic gate, plays feedback, cascades momentum, and advances sequence.
+   */
+  finalizeGateUnlock(solvedIndex, chord) {
+    const isL2 = this.currentLevel === 2;
+    const lvl = this.getLevelConfig();
+    const gate = this.gates[solvedIndex];
+    const newlyUnlocked = gate && !gate.unlocked;
+    const token = this.runToken;
+
+    if (gate) {
+      gate.armed = false;
+      gate.armTimer = 0;
+      gate.chordSolved = true;
+      gate.latchProgress = 1;
+    }
+
+    if (newlyUnlocked) {
+      gate.unlocked = true;
+      gate.glowPulse = 1;
+      const driveGear = this.gears[solvedIndex];
+      if (driveGear) {
+        driveGear.isPowered = true;
+        this.impulseGear(solvedIndex, isL2 ? 3.2 : 4.8, {
+          color: "#7ae8d6",
+          maxHops: 5,
+          sparks: 14,
+        });
+      }
+      if (isL2) {
+        this.playGateUnlockSound();
+        if (gate.ringIndex >= 0 && this.puzzleRings[gate.ringIndex]) {
+          const ring = this.puzzleRings[gate.ringIndex];
+          ring.charge = 1;
+          this.spawnRingRipple(gate.ringIndex, "#7ae8d6", true);
+          const allRingGatesOpen = ring.gateIndices.every(
+            (gi) => this.gates[gi] && this.gates[gi].unlocked
+          );
+          if (allRingGatesOpen) {
+            ring.harmonized = true;
+            // Harmonized rings permanently energize their internal relay/coupler gears
+            for (const gIdx of ring.gearIndices) {
+              if (this.gears[gIdx]) this.gears[gIdx].isPowered = true;
+            }
+          }
+        }
+        // Surge pulse across all neighboring rings on gate unlock
+        this.spawnMomentumWave(solvedIndex, 1.35, "#7ae8d6", 5);
+      }
+    }
+
+    // Advance tutorial steps for chord completion & gate unlocking
+    if (this.tutorial.step === 3) {
+      this.advanceTutorial(3);
+    } else if (this.tutorial.step === 4 && newlyUnlocked) {
+      this.advanceTutorial(4);
+    }
+
+    this.chordsSolved += 1;
+    this.combo = Math.min(8, this.combo + 1);
+    this.harmony = Math.min(100, this.harmony + (isL2 ? 16 : 15));
+    this.score += (isL2 ? 220 : 150) * this.combo;
+    this.puzzleFlashAlpha = isL2 ? 0.34 : 0.28;
+
+    const allUnlocked = this.gates.every((g) => g.unlocked);
+    if (allUnlocked && newlyUnlocked) {
+      this.triggerVictory();
+    } else if (newlyUnlocked) {
+      const hopsText =
+        isL2 && this.lastRippleHopCount > 1
+          ? ` (${this.lastRippleHopCount}-hop cascade!)`
+          : "";
+      this.showChordFeedback(
+        `✦ ${chord.name} — ${gate.label} Unlocked!${hopsText}`,
+        "match"
+      );
+    } else {
+      this.showChordFeedback(`✦ ${chord.name} — Harmony Restored!`, "match");
+    }
+
+    // Play celebratory chord arpeggio echo
+    chord.notes.forEach((noteName, i) => {
+      const targetBell = this.bells.find((b) => b.note === noteName);
+      if (!targetBell) return;
+      if (isL2 && gate) {
+        this.spawnSoundArc(targetBell, gate.x, gate.y - 16, "#7ae8d6", "surge");
+      }
+      window.setTimeout(() => {
+        if (this.runToken === token && this.soundEnabled && this.state === GAME_STATE.RUNNING) {
+          this.playBellTone(targetBell.freq);
+        }
+      }, 90 + i * 70);
+    });
+
+    this.chordBuffer = [];
+    if (isL2) {
+      this.sequenceStep = (this.sequenceStep + 1) % lvl.GATE_SEQUENCE.length;
+      this.activeChordIndex = lvl.GATE_SEQUENCE[this.sequenceStep];
+    } else {
+      this.activeChordIndex = (this.activeChordIndex + 1) % lvl.CHORDS.length;
+    }
+    this.updateHUD();
+  }
+
+  /**
    * Evaluates a struck bell against the active harmonic chord puzzle.
    */
   evaluateChordStrike(bell) {
     const chord = this.getActiveChord();
     if (!chord) return;
 
-    if (chord.notes.includes(bell.note)) {
-      if (!this.chordBuffer.includes(bell.note)) {
+    const lvl = this.getLevelConfig();
+    const isL2 = this.currentLevel === 2;
+    const activeGate = this.getActiveGate();
+    const rule = this.getActiveGateRule();
+    const isOrdered = Boolean(isL2 && rule && (rule.mode === "ordered" || rule.mode === "finale"));
+    const targetGear = this.gears[this.activeChordIndex];
+
+    // If gate latch is already ARMED on Level 2, re-striking chord notes pumps acoustic torque!
+    if (isL2 && activeGate && activeGate.armed) {
+      if (chord.notes.includes(bell.note)) {
+        this.impulseGear(this.activeChordIndex, 1.15, { color: "#7ae8d6", maxHops: 4, sparks: 9 });
+        if (activeGate.ringIndex >= 0 && this.puzzleRings[activeGate.ringIndex]) {
+          const ring = this.puzzleRings[activeGate.ringIndex];
+          ring.charge = Math.min(1, ring.charge + 0.22);
+          ring.phase += ring.spinDir * 0.22;
+          this.spawnRingRipple(activeGate.ringIndex, "#7ae8d6", true);
+        }
+        this.refreshArmedGateTimer();
+        if (targetGear) {
+          this.spawnSoundArc(bell, targetGear.x, targetGear.y, "#7ae8d6", "surge");
+        }
+        const status = this.checkGateMechanicalReady(activeGate);
+        if (status.ready) {
+          this.finalizeGateUnlock(this.activeChordIndex, chord);
+        } else {
+          this.showChordFeedback(`◎ Torque boost! ${status.reason}`, "progress");
+        }
+        return;
+      }
+    }
+
+    const expectedNext = isOrdered ? chord.notes[this.chordBuffer.length] : null;
+    const isMatch = isOrdered
+      ? bell.note === expectedNext
+      : chord.notes.includes(bell.note);
+
+    if (isMatch) {
+      const newlyAdded = !this.chordBuffer.includes(bell.note) || isOrdered;
+      if (newlyAdded) {
         this.chordBuffer.push(bell.note);
-        this.impulseGear(this.activeChordIndex, 2.2);
+        this.impulseGear(
+          this.activeChordIndex,
+          isL2 ? 1.05 + this.chordBuffer.length * 0.18 : 2.2,
+          { color: bell.ringColor || "#f6df9f", maxHops: 3 }
+        );
+        if (isL2 && targetGear) {
+          this.spawnSoundArc(bell, targetGear.x, targetGear.y, bell.ringColor || "#f6df9f", "match");
+          if (activeGate && activeGate.ringIndex >= 0) {
+            this.spawnRingRipple(activeGate.ringIndex, bell.ringColor || "#f6df9f", false);
+          }
+        }
         this.showChordFeedback(
-          `${bell.note} resonates (${this.chordBuffer.length}/${chord.notes.length})`,
+          isOrdered
+            ? `${bell.note} locked (${this.chordBuffer.length}/${chord.notes.length})${
+                this.chordBuffer.length < chord.notes.length
+                  ? ` — Next: ${chord.notes[this.chordBuffer.length]}`
+                  : ""
+              }`
+            : `${bell.note} resonates (${this.chordBuffer.length}/${chord.notes.length})`,
           "progress"
         );
       }
 
       // Check if all required notes of the chord have been struck
       if (this.chordBuffer.length === chord.notes.length) {
-        const solvedIndex = this.activeChordIndex;
-        const gate = this.gates[solvedIndex];
-        const newlyUnlocked = gate && !gate.unlocked;
-        if (newlyUnlocked) {
-          gate.unlocked = true;
-          gate.glowPulse = 1;
-          if (this.gears[solvedIndex]) {
-            this.gears[solvedIndex].isPowered = true;
-            this.impulseGear(solvedIndex, 4.8);
-          }
+        if (!isL2 || !activeGate) {
+          this.finalizeGateUnlock(this.activeChordIndex, chord);
+          return;
         }
 
-        // Advance tutorial steps for chord completion & gate unlocking
-        if (this.tutorial.step === 3) {
-          this.advanceTutorial(3);
-        } else if (this.tutorial.step === 4 && newlyUnlocked) {
-          this.advanceTutorial(4);
-        }
-
-        this.chordsSolved += 1;
-        this.combo = Math.min(8, this.combo + 1);
-        this.harmony = Math.min(100, this.harmony + 15);
-        this.score += 150 * this.combo;
-        this.puzzleFlashAlpha = 0.28;
-
-        const allUnlocked = this.gates.every((g) => g.unlocked);
-        if (allUnlocked && newlyUnlocked) {
-          this.triggerVictory();
-        } else if (newlyUnlocked) {
-          this.showChordFeedback(`✦ ${chord.name} — ${gate.label} Unlocked!`, "match");
+        // Level 2: chord complete — check coupled gear speed, rings, and phase alignment!
+        const check = this.checkGateMechanicalReady(activeGate);
+        if (check.ready) {
+          this.finalizeGateUnlock(this.activeChordIndex, chord);
         } else {
-          this.showChordFeedback(`✦ ${chord.name} — Harmony Restored!`, "match");
+          // Arm the latch cleanly instead of punishing!
+          activeGate.armed = true;
+          activeGate.chordSolved = true;
+          activeGate.armTimer = this.config.LEVEL_2.ARM_DURATION;
+          this.impulseGear(this.activeChordIndex, 1.35, { color: "#7ae8d6", maxHops: 4, sparks: 10 });
+          if (activeGate.ringIndex >= 0) {
+            this.spawnRingRipple(activeGate.ringIndex, "#7ae8d6", true);
+          }
+          this.playRingAlignSound();
+          this.showChordFeedback(`◎ Latch Armed! ${check.reason}`, "progress");
         }
-
-        // Play celebratory chord arpeggio echo
-        chord.notes.forEach((noteName, i) => {
-          const targetBell = this.bells.find((b) => b.note === noteName);
-          if (!targetBell) return;
-          window.setTimeout(() => {
-            if (this.soundEnabled && this.state === GAME_STATE.RUNNING) {
-              this.playBellTone(targetBell.freq);
-            }
-          }, 90 + i * 70);
-        });
-
-        this.chordBuffer = [];
-        this.activeChordIndex = (this.activeChordIndex + 1) % this.config.CHORDS.length;
       }
     } else {
-      // Incorrect bell for the active chord: reset combination
-      this.harmony = Math.max(0, this.harmony - 10);
+      // Incorrect bell (or out-of-order on ordered/finale gate): reset combination
+      this.harmony = Math.max(0, this.harmony - lvl.MISS_PENALTY);
       this.combo = 1;
       this.chordBuffer = [];
-      this.showChordFeedback(`✕ ${bell.note} breaks ${chord.name} — Sequence Reset`, "miss");
+      if (activeGate) {
+        activeGate.armed = false;
+        activeGate.armTimer = 0;
+        activeGate.recoilTimer = 0.45;
+      }
+      if (isL2) {
+        this.playDissonanceSound();
+        if (targetGear) {
+          targetGear.recoilTimer = 0.5;
+          targetGear.angularVel *= 0.32;
+          targetGear.angularVel -= targetGear.direction * 0.42;
+          this.spawnSoundArc(bell, targetGear.x, targetGear.y, "#ff8b7b", "miss");
+          this.spawnGearSparks(targetGear.x, targetGear.y, "#ff9b8f", 10);
+        }
+        const reason =
+          isOrdered && chord.notes.includes(bell.note)
+            ? `Expected ${expectedNext} before ${bell.note}`
+            : `${bell.note} breaks ${chord.name}`;
+        this.showChordFeedback(`✕ ${reason} — Sequence Reset`, "miss");
+      } else {
+        this.showChordFeedback(`✕ ${bell.note} breaks ${chord.name} — Sequence Reset`, "miss");
+      }
     }
   }
 
@@ -1421,6 +2210,19 @@ class GameEngine {
       return;
     }
 
+    // Level 2: direct tactile cranking of gears, bridges, and neighboring puzzle rings
+    const mechHit = this.hitTestMechanism(raw.x, raw.y);
+    if (mechHit) {
+      if (mechHit.kind === "gear") {
+        this.crankGearOrRing(mechHit.index, -1, -1);
+      } else if (mechHit.kind === "bridge") {
+        this.crankGearOrRing(-1, -1, mechHit.index);
+      } else if (mechHit.kind === "ring") {
+        this.crankGearOrRing(-1, mechHit.index, -1);
+      }
+      return;
+    }
+
     this.isPointerDragging = true;
     const pos = this.clampToPlayBounds(raw.x, raw.y);
     this.setPlayerTarget(pos.x, pos.y);
@@ -1439,7 +2241,20 @@ class GameEngine {
     for (const b of this.bells) {
       b.isHovered = b === hitBell;
     }
-    this.canvas.style.cursor = hitBell ? "pointer" : "default";
+
+    let mechHit = null;
+    if (!hitBell && this.currentLevel === 2) {
+      mechHit = this.hitTestMechanism(raw.x, raw.y);
+    }
+    this.hoveredGear = mechHit?.kind === "gear" ? mechHit.item : null;
+    this.hoveredBridge = mechHit?.kind === "bridge" ? mechHit.item : null;
+    for (const g of this.gears) g.isHovered = g === this.hoveredGear;
+    for (const b of this.ringBridges) b.isHovered = b === this.hoveredBridge;
+    for (const r of this.puzzleRings) {
+      r.isHovered = mechHit?.kind === "ring" && r === mechHit.item;
+    }
+
+    this.canvas.style.cursor = hitBell || mechHit ? "pointer" : "default";
 
     if (!this.isPointerDragging) return;
     const pos = this.clampToPlayBounds(raw.x, raw.y);
@@ -1506,8 +2321,15 @@ class GameEngine {
     const isPaused = this.state === GAME_STATE.PAUSED;
 
     if (this.ui.titleOverlay) this.ui.titleOverlay.hidden = !isReady;
+    if (this.ui.btnLevel2) this.ui.btnLevel2.hidden = this.progress.unlockedLevel < 2;
     if (this.ui.hud) this.ui.hud.hidden = !(isRunning || isPaused);
     if (this.ui.hudFooter) this.ui.hudFooter.hidden = !isRunning;
+    if (this.ui.hudFooterText) {
+      this.ui.hudFooterText.innerHTML =
+        this.currentLevel === 2
+          ? '<kbd>WASD</kbd>/<kbd>Arrows</kbd> Move &bull; <kbd>Click</kbd> Bell or <kbd>1–9</kbd> Ring &bull; <kbd>Click</kbd> Gear/Ring or <kbd>F</kbd> Crank &bull; <kbd>Esc</kbd> Pause'
+          : '<kbd>WASD</kbd>/<kbd>Arrows</kbd> Move &bull; <kbd>Click</kbd> Bell or <kbd>1–7</kbd> Ring &bull; <kbd>Space</kbd>/<kbd>E</kbd> Nearest &bull; <kbd>Esc</kbd> Pause';
+    }
     if (this.ui.pauseOverlay) this.ui.pauseOverlay.hidden = !isPaused;
 
     this.updateHUD();
@@ -1527,7 +2349,12 @@ class GameEngine {
       this.ui.harmonyFill.style.width = `${Math.max(0, Math.min(100, this.harmony))}%`;
     }
     if (this.ui.tempo) {
-      this.ui.tempo.textContent = this.state === GAME_STATE.PAUSED ? "Still" : "Gentle";
+      this.ui.tempo.textContent =
+        this.state === GAME_STATE.PAUSED
+          ? "Still"
+          : this.currentLevel === 2
+            ? "Heavy"
+            : "Gentle";
     }
   }
 
@@ -1561,6 +2388,8 @@ class GameEngine {
    */
   returnToMenu() {
     this.hideVictoryScreen();
+    this.runToken += 1;
+    this.currentLevel = 1;
     this.score = 0;
     this.combo = 1;
     this.harmony = 100;
@@ -1571,7 +2400,10 @@ class GameEngine {
     this.bells = this.createBells();
     this.hoveredBell = null;
     this.selectedBell = null;
+    this.hoveredGear = null;
+    this.hoveredBridge = null;
     this.struckSequence = [];
+    this.sequenceStep = 0;
     this.activeChordIndex = 0;
     this.chordBuffer = [];
     this.chordsSolved = 0;
@@ -1579,9 +2411,15 @@ class GameEngine {
     this.puzzleFlashAlpha = 0;
     this.gates = this.createGates();
     this.gears = this.createGears();
+    this.momentumPulses = [];
+    this.soundArcs = [];
+    this.ringRipples = [];
+    this.gearSparks = [];
     this.levelCompleted = false;
     this.victoryParticles = [];
     this.victoryBannerAlpha = 0;
+    this.networkAvgEnergy = 0;
+    this.lastRippleHopCount = 0;
     this.tutorial = this.createTutorial();
     this.noteParticles = [];
     this.clickIndicator = null;
@@ -1666,11 +2504,13 @@ class GameEngine {
       }
     }
 
-    // Update diagonal monsoon rain
-    const windSlope = 0.22;
+    // Update diagonal monsoon rain (slightly heavier slant on Level 2)
+    const isL2 = this.currentLevel === 2;
+    const rainScale = isL2 ? 1.24 : 1.0;
+    const windSlope = isL2 ? 0.28 : 0.22;
     for (const drop of this.raindrops) {
-      drop.y += drop.speed * dt;
-      drop.x += drop.speed * windSlope * dt;
+      drop.y += drop.speed * rainScale * dt;
+      drop.x += drop.speed * rainScale * windSlope * dt;
       if (drop.y > h + 40 || drop.x > w + 160) {
         drop.y = randRange(-140, -10);
         drop.x = randRange(-180, w + 40);
@@ -1768,41 +2608,85 @@ class GameEngine {
       this.puzzleFlashAlpha = Math.max(0, this.puzzleFlashAlpha - dt * 0.6);
     }
 
-    // Animate acoustic sluice gates opening
-    for (const gate of this.gates) {
-      const targetOpen = gate.unlocked ? 1 : 0;
-      gate.openProgress += (targetOpen - gate.openProgress) * Math.min(1, 3.2 * dt);
+    // Animate acoustic sluice gates opening (with Level 2 rotation-driven latch mechanics)
+    for (let i = 0; i < this.gates.length; i++) {
+      const gate = this.gates[i];
+      const gear = this.gears[i];
+      const gearSpeed = gear ? Math.abs(gear.angularVel) : 0;
+
       if (gate.glowPulse > 0) {
         gate.glowPulse = Math.max(0, gate.glowPulse - dt * 0.7);
+      }
+      if (gate.recoilTimer > 0) {
+        gate.recoilTimer = Math.max(0, gate.recoilTimer - dt);
+      }
+
+      if (isL2 && !gate.unlocked) {
+        // Partial sluice lift visibly mirrors connected gear speed!
+        const speedNorm = gate.requiredSpeed > 0 ? Math.min(1, gearSpeed / gate.requiredSpeed) : 0;
+        const targetPreview = gate.armed ? Math.max(0.28, speedNorm * 0.42) : speedNorm * 0.30;
+        gate.previewOpen += (targetPreview - gate.previewOpen) * Math.min(1, 5.5 * dt);
+
+        if (gate.armed) {
+          gate.armTimer = Math.max(0, gate.armTimer - dt);
+          const check = this.checkGateMechanicalReady(gate);
+          if (check.ready) {
+            gate.latchProgress = Math.min(1, gate.latchProgress + dt * 2.8);
+            if (gate.latchProgress >= 1) {
+              const chord = this.getLevelConfig().CHORDS[gate.chordIndex];
+              this.finalizeGateUnlock(gate.chordIndex, chord);
+            }
+          } else {
+            gate.latchProgress = Math.max(0, gate.latchProgress - dt * 0.5);
+          }
+
+          if (gate.armed && gate.armTimer <= 0) {
+            gate.armed = false;
+            gate.chordSolved = false;
+            gate.latchProgress = 0;
+            this.chordBuffer = [];
+            this.harmony = Math.max(0, this.harmony - Math.round(this.getLevelConfig().MISS_PENALTY * 0.5));
+            this.playDissonanceSound();
+            this.showChordFeedback(`⌛ ${gate.label} latch pressure lost — rebuild & retry!`, "miss");
+          }
+        } else {
+          gate.latchProgress = Math.max(0, gate.latchProgress - dt * 0.8);
+        }
+
+        gate.openProgress += (gate.previewOpen - gate.openProgress) * Math.min(1, 4.5 * dt);
+      } else {
+        const targetOpen = gate.unlocked ? 1 : 0;
+        gate.openProgress += (targetOpen - gate.openProgress) * Math.min(1, 3.2 * dt);
       }
     }
 
     // Update mechanical interlocking gear momentum transfer
-    for (let i = 0; i < this.gears.length; i++) {
-      const gear = this.gears[i];
-      if (gear.isPowered) {
-        // Flowing sluice water sustains gentle continuous rotation
-        const targetVel = gear.direction * 1.15;
-        gear.angularVel += (targetVel - gear.angularVel) * Math.min(1, 2.4 * dt);
-      } else {
-        // Natural bronze friction damping when unpowered
-        gear.angularVel *= Math.pow(0.18, dt);
+    if (!isL2) {
+      for (let i = 0; i < this.gears.length; i++) {
+        const gear = this.gears[i];
+        if (gear.isPowered) {
+          const targetVel = gear.direction * 1.15;
+          gear.angularVel += (targetVel - gear.angularVel) * Math.min(1, 2.4 * dt);
+        } else {
+          gear.angularVel *= Math.pow(0.18, dt);
+        }
+        if (gear.pulse > 0) {
+          gear.pulse = Math.max(0, gear.pulse - dt * 1.4);
+        }
       }
-      if (gear.pulse > 0) {
-        gear.pulse = Math.max(0, gear.pulse - dt * 1.4);
+      for (let i = 0; i < this.gears.length - 1; i++) {
+        const a = this.gears[i];
+        const b = this.gears[i + 1];
+        const ratio = a.radius / b.radius;
+        const transfer = (a.angularVel * -ratio - b.angularVel) * Math.min(1, 2.2 * dt);
+        b.angularVel += transfer * 0.35;
+        a.angularVel -= transfer * 0.15;
       }
-    }
-    // Transfer rotation between neighboring gears (coupled counter-rotation)
-    for (let i = 0; i < this.gears.length - 1; i++) {
-      const a = this.gears[i];
-      const b = this.gears[i + 1];
-      const ratio = a.radius / b.radius;
-      const transfer = (a.angularVel * -ratio - b.angularVel) * Math.min(1, 2.2 * dt);
-      b.angularVel += transfer * 0.35;
-      a.angularVel -= transfer * 0.15;
-    }
-    for (const gear of this.gears) {
-      gear.angle += gear.angularVel * dt;
+      for (const gear of this.gears) {
+        gear.angle += gear.angularVel * dt;
+      }
+    } else {
+      this.updateLevel2Mechanics(dt);
     }
 
     // Auto-fade tutorial completion banner
@@ -1824,6 +2708,179 @@ class GameEngine {
           vp.x = randRange(120, this.config.LOGICAL_WIDTH - 120);
         }
       }
+    }
+  }
+
+  /**
+   * Level 2 multi-node momentum solver, neighboring puzzle rings, bridges, and visual FX.
+   */
+  updateLevel2Mechanics(dt) {
+    const maxSpeed = 2.65;
+
+    // 1. Apply sustained hydraulic drive on unlocked gate gears & gentle damping on unpowered nodes
+    for (let i = 0; i < this.gears.length; i++) {
+      const gear = this.gears[i];
+      if (gear.isPowered) {
+        const targetVel = gear.direction * (gear.role === "flywheel" ? 1.18 : 1.05);
+        gear.angularVel += (targetVel - gear.angularVel) * Math.min(1, 2.3 * dt);
+      } else {
+        const frictionBase = gear.role === "flywheel" ? 0.56 : 0.34;
+        gear.angularVel *= Math.pow(frictionBase, dt);
+      }
+      if (gear.pulse > 0) gear.pulse = Math.max(0, gear.pulse - dt * 1.35);
+      if (gear.hopGlow > 0) gear.hopGlow = Math.max(0, gear.hopGlow - dt * 1.65);
+      if (gear.recoilTimer > 0) gear.recoilTimer = Math.max(0, gear.recoilTimer - dt);
+    }
+
+    // 2. Multi-pass iterative momentum solver across the 19-link interconnected network
+    const subSteps = 4;
+    const subDt = dt / subSteps;
+    for (let s = 0; s < subSteps; s++) {
+      for (const link of this.gearLinks) {
+        const a = this.gears[link.from];
+        const b = this.gears[link.to];
+        if (!a || !b) continue;
+        const sign = link.type === "mesh" ? -1 : 1;
+        const bridgeActive = link.bridge >= 0 && this.ringBridges[link.bridge]?.active;
+        const eff = Math.min(0.99, link.efficiency + (bridgeActive ? 0.11 : 0));
+        const ratio = a.radius / b.radius;
+        const coupling = link.stiffness * eff * Math.min(1, 10.5 * subDt);
+
+        const targetB = a.angularVel * sign * ratio;
+        const targetA = b.angularVel * sign * (1 / ratio);
+        const weightA = b.inertia / (a.inertia + b.inertia);
+        const weightB = a.inertia / (a.inertia + b.inertia);
+
+        const deltaB = (targetB - b.angularVel) * coupling * weightB;
+        const deltaA = (targetA - a.angularVel) * coupling * weightA;
+
+        b.angularVel = Math.max(-maxSpeed, Math.min(maxSpeed, b.angularVel + deltaB));
+        a.angularVel = Math.max(-maxSpeed, Math.min(maxSpeed, a.angularVel + deltaA));
+      }
+    }
+
+    // 3. Integrate angles, normalized energy, and link belt animation
+    let energySum = 0;
+    for (const gear of this.gears) {
+      gear.angle += gear.angularVel * dt;
+      gear.energy = Math.min(1, Math.abs(gear.angularVel) / 1.25);
+      energySum += gear.energy;
+    }
+    this.networkAvgEnergy = this.gears.length > 0 ? energySum / this.gears.length : 0;
+
+    for (const link of this.gearLinks) {
+      const a = this.gears[link.from];
+      const b = this.gears[link.to];
+      const linkSpeed = (Math.abs(a.angularVel) + Math.abs(b.angularVel)) * 0.5;
+      if (link.type === "belt") {
+        link.beltOffset += a.angularVel * 26 * dt;
+      }
+      if (link.flowAlpha > 0) {
+        link.flowAlpha = Math.max(0, link.flowAlpha - dt * 1.15);
+      }
+      // Subtle contact sparks at high-torque mesh junctions
+      if (link.type === "mesh" && linkSpeed > 1.15 && Math.random() < dt * 4.5) {
+        const t = a.radius / (a.radius + b.radius);
+        this.spawnGearSparks(
+          a.x + (b.x - a.x) * t,
+          a.y + (b.y - a.y) * t,
+          linkSpeed > 1.65 ? "#7ae8d6" : "#ffe6a6",
+          1
+        );
+      }
+    }
+
+    // 4. Update traveling multi-hop momentum pulse packets (actual mechanical arrival impulse!)
+    for (let i = this.momentumPulses.length - 1; i >= 0; i--) {
+      const p = this.momentumPulses[i];
+      if (p.delay > 0) {
+        p.delay -= dt;
+        continue;
+      }
+      p.progress += p.speed * dt;
+      if (p.progress >= 1) {
+        const dest = this.gears[p.toIndex];
+        if (dest) {
+          dest.angularVel = Math.max(
+            -maxSpeed,
+            Math.min(maxSpeed, dest.angularVel + (dest.direction * p.energy * 0.48) / (dest.inertia || 1))
+          );
+          dest.hopGlow = Math.max(dest.hopGlow, Math.min(1, p.energy * 0.9));
+          this.spawnGearSparks(dest.x, dest.y, p.color, 3);
+        }
+        this.momentumPulses.splice(i, 1);
+      }
+    }
+
+    // 5. Update neighboring puzzle rings & cross-ring bridge energy transfer
+    for (const ring of this.puzzleRings) {
+      let spd = 0;
+      for (const gi of ring.gearIndices) {
+        spd += Math.abs(this.gears[gi]?.angularVel || 0);
+      }
+      ring.avgSpeed = spd / Math.max(1, ring.gearIndices.length);
+
+      if (ring.harmonized) {
+        ring.charge = Math.min(1, ring.charge + dt * 0.55);
+      } else {
+        const net = (ring.avgSpeed - 0.16) * 0.24;
+        ring.charge = Math.max(0, Math.min(1, ring.charge + net * dt));
+      }
+
+      // Spin phase notch smoothly proportional to average coupled gear rotation
+      const phaseSpin = Math.max(0.08, ring.avgSpeed) * (ring.harmonized ? 0.52 : 0.95);
+      ring.phase += ring.spinDir * phaseSpin * dt;
+
+      ring.wasAligned = ring.aligned;
+      ring.aligned = this.isRingAligned(ring);
+      if (ring.aligned && !ring.wasAligned && this.isRingEnergized(ring)) {
+        const activeRule = this.getActiveGateRule();
+        if (activeRule && activeRule.alignWindow && activeRule.ringIndex === this.puzzleRings.indexOf(ring)) {
+          this.playRingAlignSound();
+          this.spawnRingRipple(activeRule.ringIndex, "#7ae8d6", false);
+        }
+      }
+
+      const targetRes = ring.harmonized ? 1 : Math.min(1, ring.charge * 0.9 + (ring.aligned ? 0.2 : 0));
+      ring.resonance += (targetRes - ring.resonance) * Math.min(1, 5 * dt);
+      if (ring.pulse > 0) ring.pulse = Math.max(0, ring.pulse - dt * 1.45);
+    }
+
+    // Update shared bridges and softly equalize neighboring ring charge when linked
+    for (const bridge of this.ringBridges) {
+      const a = this.puzzleRings[bridge.leftRing];
+      const b = this.puzzleRings[bridge.rightRing];
+      if (!a || !b) continue;
+      const bothLive = this.isRingEnergized(a) && this.isRingEnergized(b);
+      bridge.active = bothLive;
+      const targetEnergy = bothLive ? Math.min(1, (a.charge + b.charge) * 0.55) : Math.max(a.charge, b.charge) * 0.35;
+      bridge.energy += (targetEnergy - bridge.energy) * Math.min(1, 4.2 * dt);
+      if (bridge.pulse > 0) bridge.pulse = Math.max(0, bridge.pulse - dt * 1.5);
+      if (bothLive) {
+        const diff = (a.charge - b.charge) * 0.28 * dt;
+        a.charge = Math.max(0, Math.min(1, a.charge - diff * 0.5));
+        b.charge = Math.max(0, Math.min(1, b.charge + diff * 0.5));
+      }
+    }
+
+    // 6. Update acoustic tether arcs, ring ripples, and metallic sparks
+    for (let i = this.soundArcs.length - 1; i >= 0; i--) {
+      this.soundArcs[i].life -= dt;
+      if (this.soundArcs[i].life <= 0) this.soundArcs.splice(i, 1);
+    }
+    for (let i = this.ringRipples.length - 1; i >= 0; i--) {
+      const rr = this.ringRipples[i];
+      rr.expand += 54 * dt;
+      rr.life -= dt;
+      if (rr.life <= 0) this.ringRipples.splice(i, 1);
+    }
+    for (let i = this.gearSparks.length - 1; i >= 0; i--) {
+      const sp = this.gearSparks[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vy += 120 * dt;
+      sp.life -= dt;
+      if (sp.life <= 0) this.gearSparks.splice(i, 1);
     }
   }
 
@@ -1939,11 +2996,22 @@ class GameEngine {
     this.drawMountains(ctx);
     this.drawMistBand(ctx, 290, 95, 0.09);
     this.drawCarillonPavilion(ctx);
+    if (this.currentLevel === 2) {
+      this.drawObservatoryGantry(ctx);
+      this.drawPuzzleRings(ctx);
+      this.drawRingBridges(ctx);
+    }
     this.drawAcousticGates(ctx);
     this.drawGears(ctx);
+    if (this.currentLevel === 2) {
+      this.drawGearSparks(ctx);
+    }
     this.drawPaddyTerraces(ctx);
     this.drawRipples(ctx);
     this.drawBells(ctx);
+    if (this.currentLevel === 2) {
+      this.drawSoundArcs(ctx);
+    }
     this.drawClickIndicator(ctx);
     this.drawPlayer(ctx);
     this.drawChimePulses(ctx);
@@ -1958,7 +3026,11 @@ class GameEngine {
     }
     this.drawChordPuzzle(ctx);
     this.drawLevelObjective(ctx);
-    this.drawTutorialCard(ctx);
+    if (this.currentLevel === 2) {
+      this.drawNetworkTelemetry(ctx);
+    } else {
+      this.drawTutorialCard(ctx);
+    }
     this.drawStruckSequence(ctx);
     this.drawVictoryCelebration(ctx);
   }
@@ -2004,7 +3076,11 @@ class GameEngine {
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#f6df9f";
     ctx.font = '700 20px Georgia, "Palatino Linotype", serif';
-    ctx.fillText("✦ Level 1 Complete ✦", w / 2, y + 28);
+    ctx.fillText(
+      this.currentLevel === 2 ? "✦ Level 2 Complete ✦" : "✦ Level 1 Complete ✦",
+      w / 2,
+      y + 28
+    );
 
     ctx.fillStyle = "#e8f4f6";
     ctx.font = '600 12.5px system-ui, -apple-system, "Segoe UI", sans-serif';
@@ -2016,7 +3092,13 @@ class GameEngine {
 
     ctx.fillStyle = "rgba(122, 232, 214, 0.85)";
     ctx.font = '500 10.5px system-ui, -apple-system, "Segoe UI", sans-serif';
-    ctx.fillText("Continue ringing freely or return to Menu to replay.", w / 2, y + 73);
+    ctx.fillText(
+      this.currentLevel === 2
+        ? "All 6 interlocking gates & rings are in resonance!"
+        : "Continue ringing freely or return to Menu to replay.",
+      w / 2,
+      y + 73
+    );
     ctx.restore();
   }
 
@@ -2080,26 +3162,27 @@ class GameEngine {
   }
 
   /**
-   * Renders the compact Level 1 objective tracker in the top-left corner.
+   * Renders the compact level objective tracker in the top-left corner (Level 1 & Level 2).
    */
   drawLevelObjective(ctx) {
     if (this.state !== GAME_STATE.RUNNING) return;
 
-    const lvl = this.config.LEVEL_1;
+    const lvl = this.getLevelConfig();
+    const isL2 = this.currentLevel === 2;
     const unlockedCount = this.gates.filter((g) => g.unlocked).length;
     const total = this.gates.length;
     const ratio = total > 0 ? unlockedCount / total : 0;
 
     const x = 22;
-    const y = 78;
-    const w = 212;
-    const h = 62;
+    const y = 76;
+    const w = isL2 ? 256 : 212;
+    const h = isL2 ? 84 : 62;
 
     ctx.save();
-    ctx.fillStyle = "rgba(9, 24, 30, 0.64)";
+    ctx.fillStyle = "rgba(9, 24, 30, 0.68)";
     ctx.strokeStyle = this.levelCompleted
-      ? "rgba(122, 232, 214, 0.55)"
-      : "rgba(224, 184, 104, 0.28)";
+      ? "rgba(122, 232, 214, 0.58)"
+      : "rgba(224, 184, 104, 0.30)";
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, 12);
@@ -2109,24 +3192,68 @@ class GameEngine {
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillStyle = this.levelCompleted ? "#7ae8d6" : "#f6df9f";
-    ctx.font = '700 11.5px system-ui, -apple-system, "Segoe UI", sans-serif';
-    ctx.fillText(`${lvl.TITLE}  •  ${lvl.NAME}`, x + 12, y + 17);
+    ctx.font = '700 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(`${lvl.TITLE}  •  ${lvl.NAME}`, x + 12, y + 17, w - 24);
 
-    ctx.fillStyle = "rgba(218, 236, 240, 0.85)";
-    ctx.font = '500 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillStyle = "rgba(218, 236, 240, 0.88)";
+    ctx.font = '500 10.5px system-ui, -apple-system, "Segoe UI", sans-serif';
     ctx.fillText(
       this.levelCompleted
         ? "✦ All Gates Unlocked!"
-        : `Gates: ${unlockedCount} / ${total}`,
+        : `Gates: ${unlockedCount} / ${total}${isL2 ? `  •  Step ${Math.min(total, this.sequenceStep + 1)}/${total}` : ""}`,
       x + 12,
       y + 34
     );
 
+    if (isL2) {
+      // Visual gate sequence chain: 1 → 5 → 3 → 2 → 4 → 6
+      const seq = lvl.GATE_SEQUENCE;
+      const chipY = y + 54;
+      const startX = x + 18;
+      const stepX = 39;
+      seq.forEach((gateIdx, sIdx) => {
+        const g = this.gates[gateIdx];
+        const cx = startX + sIdx * stepX;
+        const isOpen = g && g.unlocked;
+        const isActive = !this.levelCompleted && sIdx === this.sequenceStep;
+
+        if (sIdx < seq.length - 1) {
+          ctx.strokeStyle = isOpen ? "rgba(122, 232, 214, 0.65)" : "rgba(182, 224, 228, 0.25)";
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(cx + 10, chipY);
+          ctx.lineTo(cx + stepX - 10, chipY);
+          ctx.stroke();
+        }
+
+        ctx.fillStyle = isOpen
+          ? "#7ae8d6"
+          : isActive
+            ? "#f0cf84"
+            : "rgba(20, 48, 56, 0.9)";
+        ctx.strokeStyle = isOpen
+          ? "#d4fff6"
+          : isActive
+            ? "#fff3cd"
+            : "rgba(224, 184, 104, 0.35)";
+        ctx.lineWidth = isActive ? 1.6 : 1;
+        ctx.beginPath();
+        ctx.arc(cx, chipY, 9.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.textAlign = "center";
+        ctx.font = '700 9.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+        ctx.fillStyle = isOpen || isActive ? "#102120" : "rgba(218, 236, 240, 0.72)";
+        ctx.fillText(String(gateIdx + 1), cx, chipY + 0.5);
+      });
+    }
+
     // Objective progress bar
     const barX = x + 12;
-    const barY = y + 46;
+    const barY = isL2 ? y + 71 : y + 46;
     const barW = w - 24;
-    const barH = 6;
+    const barH = 5.5;
     ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
     ctx.beginPath();
     ctx.roundRect(barX, barY, barW, barH, 3);
@@ -2146,23 +3273,346 @@ class GameEngine {
   }
 
   /**
+   * Renders the compact Level 2 mechanical network telemetry panel in the top-right corner.
+   */
+  drawNetworkTelemetry(ctx) {
+    if (this.state !== GAME_STATE.RUNNING || this.currentLevel !== 2) return;
+
+    const { LOGICAL_WIDTH: w } = this.config;
+    const cardW = 256;
+    const cardH = 84;
+    const x = w - cardW - 22;
+    const y = 76;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(9, 24, 30, 0.68)";
+    ctx.strokeStyle = "rgba(122, 232, 214, 0.30)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(x, y, cardW, cardH, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    // Title + Network RPM percentage
+    const pct = Math.round(this.networkAvgEnergy * 100);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#7ae8d6";
+    ctx.font = '700 10.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText("GEAR NETWORK  •  RINGS", x + 12, y + 16);
+
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#f6df9f";
+    ctx.fillText(`${pct}% RPM`, x + cardW - 12, y + 16);
+
+    // Torque bar
+    const barX = x + 12;
+    const barY = y + 27;
+    const barW = cardW - 24;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, 5, 3);
+    ctx.fill();
+    if (this.networkAvgEnergy > 0.01) {
+      const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+      grad.addColorStop(0, "#f2cf80");
+      grad.addColorStop(1, "#7ae8d6");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.roundRect(barX, barY, barW * this.networkAvgEnergy, 5, 3);
+      ctx.fill();
+    }
+
+    // 3 Neighboring Puzzle Ring status nodes (W ═ C ═ E)
+    const ringY = y + 51;
+    const xs = [x + 48, x + 128, x + 208];
+    this.ringBridges.forEach((b, bi) => {
+      ctx.strokeStyle = b.active ? "#7ae8d6" : "rgba(182, 224, 228, 0.24)";
+      ctx.lineWidth = b.active ? 2.6 : 1.4;
+      ctx.setLineDash(b.active ? [] : [3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xs[bi] + 22, ringY);
+      ctx.lineTo(xs[bi + 1] - 22, ringY);
+      ctx.stroke();
+    });
+    ctx.setLineDash([]);
+
+    this.puzzleRings.forEach((ring, ri) => {
+      const rx = xs[ri];
+      const live = this.isRingEnergized(ring);
+      ctx.fillStyle = ring.harmonized
+        ? "rgba(122, 232, 214, 0.26)"
+        : live
+          ? "rgba(240, 207, 132, 0.22)"
+          : "rgba(18, 42, 48, 0.85)";
+      ctx.strokeStyle = ring.harmonized
+        ? "#7ae8d6"
+        : ring.aligned && live
+          ? "#fff1c7"
+          : live
+            ? "#f0cf84"
+            : "rgba(182, 224, 228, 0.28)";
+      ctx.lineWidth = ring.aligned && live ? 2 : 1.2;
+      ctx.beginPath();
+      ctx.roundRect(rx - 22, ringY - 11, 44, 22, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = ring.harmonized ? "#a6fff1" : live ? "#f6df9f" : "rgba(218, 236, 240, 0.65)";
+      ctx.font = '700 10px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText(`${ring.code} ${Math.round(ring.charge * 100)}%`, rx, ringY + 0.5);
+    });
+
+    ctx.textAlign = "center";
+    ctx.fillStyle = "rgba(218, 236, 240, 0.56)";
+    ctx.font = '500 9.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText("Click gear/ring/bridge or press F to pump", x + cardW / 2, y + 73);
+
+    ctx.restore();
+  }
+
+  /**
+   * Draws the architectural brass-and-stone observatory gantry behind the Level 2 network.
+   */
+  drawObservatoryGantry(ctx) {
+    ctx.save();
+    // Curved rear stone & timber truss rail supporting the 6 gates and relay gears
+    ctx.strokeStyle = "rgba(22, 48, 48, 0.78)";
+    ctx.lineWidth = 10;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(158, 344);
+    ctx.quadraticCurveTo(640, 290, 1122, 344);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(184, 150, 82, 0.26)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(164, 250);
+    ctx.quadraticCurveTo(640, 210, 1116, 250);
+    ctx.stroke();
+
+    // Vertical brass struts linking upper rail to lower aqueduct ridge
+    for (const x of [300, 462, 640, 818, 980]) {
+      ctx.strokeStyle = "rgba(156, 116, 51, 0.20)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x, 228);
+      ctx.lineTo(x, 376);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Renders the 3 neighboring interlocking harmonic puzzle rings around the Level 2 gears.
+   */
+  drawPuzzleRings(ctx) {
+    const activeRule = this.getActiveGateRule();
+
+    for (let i = 0; i < this.puzzleRings.length; i++) {
+      const ring = this.puzzleRings[i];
+      const live = this.isRingEnergized(ring);
+      const isRequired = Boolean(activeRule && activeRule.requireRings.includes(i));
+      const needsAlign = Boolean(activeRule && activeRule.alignWindow && activeRule.ringIndex === i);
+
+      ctx.save();
+      ctx.translate(ring.x, ring.y);
+
+      // Faint backdrop aura
+      if (live || ring.pulse > 0.05 || ring.isHovered) {
+        const aura = ctx.createRadialGradient(0, 0, ring.ry * 0.4, 0, 0, ring.rx + 18);
+        aura.addColorStop(
+          0,
+          ring.harmonized
+            ? "rgba(122, 232, 214, 0.14)"
+            : isRequired
+              ? "rgba(246, 223, 159, 0.13)"
+              : "rgba(122, 232, 214, 0.07)"
+        );
+        aura.addColorStop(1, "rgba(122, 232, 214, 0)");
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, ring.rx + 18, ring.ry + 18, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Base bronze ring track
+      ctx.strokeStyle = ring.isHovered
+        ? "rgba(255, 241, 199, 0.65)"
+        : ring.harmonized
+          ? "rgba(122, 232, 214, 0.48)"
+          : isRequired
+            ? "rgba(240, 207, 132, 0.36)"
+            : "rgba(140, 128, 98, 0.25)";
+      ctx.lineWidth = ring.isHovered ? 4 : 3;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, ring.rx, ring.ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Secondary filigree outer ring
+      ctx.strokeStyle = "rgba(182, 224, 228, 0.14)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, ring.rx + 8, ring.ry + 6, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Charge fill arc along ellipse perimeter
+      if (ring.charge > 0.02) {
+        const endAngle = -Math.PI / 2 + Math.PI * 2 * ring.charge;
+        ctx.strokeStyle = ring.harmonized ? "#7ae8d6" : "#f0cf84";
+        ctx.lineWidth = 3.6;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, ring.rx, ring.ry, 0, -Math.PI / 2, endAngle);
+        ctx.stroke();
+      }
+
+      // Top Resonance Alignment Window bracket (especially prominent when alignWindow is active!)
+      const halfArc = this.config.LEVEL_2.RING_ALIGN_HALF_ARC;
+      const winStart = -Math.PI / 2 - halfArc;
+      const winEnd = -Math.PI / 2 + halfArc;
+      ctx.strokeStyle = ring.aligned && live
+        ? "#7ae8d6"
+        : needsAlign
+          ? "rgba(255, 230, 166, 0.92)"
+          : "rgba(122, 232, 214, 0.28)";
+      ctx.lineWidth = needsAlign ? 6.5 : 4;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, ring.rx + 2, ring.ry + 2, 0, winStart, winEnd);
+      ctx.stroke();
+
+      // Rotating brass phase notch marker orbiting the ring
+      const markerX = Math.cos(ring.phase) * ring.rx;
+      const markerY = Math.sin(ring.phase) * ring.ry;
+      ctx.fillStyle = ring.aligned && live ? "#7ae8d6" : "#ffe6a6";
+      ctx.shadowColor = ring.aligned && live ? "#7ae8d6" : "#f6df9f";
+      ctx.shadowBlur = ring.aligned ? 14 : 7;
+      ctx.beginPath();
+      ctx.arc(markerX, markerY, ring.aligned && needsAlign ? 7 : 5.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      // Tiny ring identity plate at bottom center
+      if (this.state === GAME_STATE.RUNNING) {
+        ctx.fillStyle = "rgba(9, 24, 30, 0.78)";
+        ctx.strokeStyle = ring.harmonized ? "#7ae8d6" : isRequired ? "#f0cf84" : "rgba(182, 224, 228, 0.28)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(-24, ring.ry - 9, 48, 17, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = '700 9px system-ui, -apple-system, "Segoe UI", sans-serif';
+        ctx.fillStyle = ring.harmonized ? "#7ae8d6" : "#f6df9f";
+        ctx.fillText(`RING ${ring.code}`, 0, ring.ry - 0.2);
+      }
+
+      ctx.restore();
+    }
+
+    // Expanding concentric harmonic ring ripples
+    for (const rr of this.ringRipples) {
+      const alpha = Math.max(0, rr.life / rr.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.72;
+      ctx.strokeStyle = rr.color;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.ellipse(rr.x, rr.y, Math.max(6, rr.rx + rr.expand), Math.max(6, rr.ry + rr.expand * 0.65), 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Renders the shared bridge nodes joining neighboring puzzle rings (clickable surge couplers!).
+   */
+  drawRingBridges(ctx) {
+    for (const b of this.ringBridges) {
+      const left = this.puzzleRings[b.leftRing];
+      const right = this.puzzleRings[b.rightRing];
+      if (!left || !right) continue;
+
+      ctx.save();
+      // Horizontal brass arms connecting neighboring ring edges into the shared bridge node
+      ctx.strokeStyle = b.active ? "rgba(122, 232, 214, 0.78)" : "rgba(184, 150, 82, 0.34)";
+      ctx.lineWidth = b.active ? 3.2 : 2;
+      ctx.beginPath();
+      ctx.moveTo(left.x + left.rx - 2, b.y);
+      ctx.lineTo(right.x - right.rx + 2, b.y);
+      ctx.stroke();
+
+      // Bridge diamond node
+      const r = b.isHovered ? 12 : 9.5 + b.pulse * 4;
+      ctx.translate(b.x, b.y);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = b.active ? "#7ae8d6" : b.isHovered ? "#f6df9f" : "#223b3b";
+      ctx.strokeStyle = b.active || b.isHovered ? "#ffffff" : "#b89652";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(-r * 0.72, -r * 0.72, r * 1.44, r * 1.44, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  /**
    * Renders the acoustic sluice gates along the upper paddy ridge with opening animations.
    */
   drawAcousticGates(ctx) {
+    const chordCount = this.getLevelConfig().CHORDS.length;
+    const isL2 = this.currentLevel === 2;
+
     for (const gate of this.gates) {
       const halfW = gate.width / 2;
       const h = gate.height;
       const slide = gate.openProgress * (halfW - 6);
-      const isCurrent = gate.chordIndex === this.activeChordIndex % this.config.CHORDS.length;
+      const isCurrent = gate.chordIndex === this.activeChordIndex % chordCount;
+      const recoilOffset = gate.recoilTimer > 0 ? Math.sin(gate.recoilTimer * 48) * 3.5 : 0;
 
       ctx.save();
-      ctx.translate(gate.x, gate.y);
+      ctx.translate(gate.x + recoilOffset, gate.y);
 
-      // Soft warm glow when unlocked or actively targeted
-      if (gate.unlocked || isCurrent) {
-        const glowAlpha = gate.unlocked ? 0.34 + gate.glowPulse * 0.4 : 0.16 + 0.08 * Math.sin(this.elapsedTime * 3);
+      // Vertical brass drive shaft linking each Level 2 gate directly down to its primary gear
+      if (isL2) {
+        const gear = this.gears[gate.chordIndex];
+        const gearSpeed = gear ? Math.abs(gear.angularVel) : 0;
+        const metSpeed = gate.requiredSpeed > 0 && gearSpeed >= gate.requiredSpeed;
+        ctx.strokeStyle = gate.unlocked || metSpeed
+          ? "rgba(122, 232, 214, 0.78)"
+          : isCurrent
+            ? "rgba(240, 207, 132, 0.65)"
+            : "rgba(130, 114, 84, 0.42)";
+        ctx.lineWidth = gate.unlocked || metSpeed ? 4.5 : 3.2;
+        ctx.beginPath();
+        ctx.moveTo(0, 8);
+        ctx.lineTo(0, gear ? gear.y - gate.y : 34);
+        ctx.stroke();
+      }
+
+      // Soft warm glow when unlocked, armed, or actively targeted
+      if (gate.unlocked || isCurrent || gate.armed) {
+        const glowAlpha = gate.unlocked
+          ? 0.34 + gate.glowPulse * 0.4
+          : gate.armed
+            ? 0.36 + 0.14 * Math.sin(this.elapsedTime * 7)
+            : 0.16 + 0.08 * Math.sin(this.elapsedTime * 3);
         const halo = ctx.createRadialGradient(0, -h * 0.45, 4, 0, -h * 0.45, 46);
-        halo.addColorStop(0, gate.unlocked ? "rgba(122, 232, 214, 0.9)" : "rgba(246, 223, 159, 0.85)");
+        halo.addColorStop(
+          0,
+          gate.unlocked || gate.armed
+            ? "rgba(122, 232, 214, 0.9)"
+            : gate.recoilTimer > 0
+              ? "rgba(255, 139, 123, 0.9)"
+              : "rgba(246, 223, 159, 0.85)"
+        );
         halo.addColorStop(1, "rgba(122, 232, 214, 0)");
         ctx.save();
         ctx.globalAlpha = glowAlpha;
@@ -2174,10 +3624,10 @@ class GameEngine {
       }
 
       // Open turquoise sluice water stream behind doors
-      if (gate.openProgress > 0.05) {
+      if (gate.openProgress > 0.04) {
         const waterGrad = ctx.createLinearGradient(0, -h + 10, 0, 12);
-        waterGrad.addColorStop(0, `rgba(118, 224, 212, ${(0.55 * gate.openProgress).toFixed(2)})`);
-        waterGrad.addColorStop(1, `rgba(74, 158, 156, ${(0.85 * gate.openProgress).toFixed(2)})`);
+        waterGrad.addColorStop(0, `rgba(118, 224, 212, ${(0.58 * gate.openProgress).toFixed(2)})`);
+        waterGrad.addColorStop(1, `rgba(74, 158, 156, ${(0.88 * gate.openProgress).toFixed(2)})`);
         ctx.fillStyle = waterGrad;
         ctx.fillRect(-halfW + 6, -h + 12, gate.width - 12, h - 2);
       }
@@ -2188,7 +3638,15 @@ class GameEngine {
       ctx.fillRect(halfW - 5, -h, 9, h + 10);
 
       // Curved lintel roof
-      ctx.strokeStyle = gate.unlocked ? "#f0cf84" : isCurrent ? "#b89652" : "#3b4744";
+      ctx.strokeStyle = gate.recoilTimer > 0
+        ? "#ff8b7b"
+        : gate.unlocked
+          ? "#f0cf84"
+          : gate.armed
+            ? "#7ae8d6"
+            : isCurrent
+              ? "#c9a45c"
+              : "#3b4744";
       ctx.lineWidth = 5;
       ctx.lineCap = "round";
       ctx.beginPath();
@@ -2198,14 +3656,29 @@ class GameEngine {
 
       // Sliding twin acoustic doors
       const doorW = Math.max(4, halfW - 4 - slide);
-      ctx.fillStyle = gate.unlocked ? "#5c4a2e" : "#241d15";
+      ctx.fillStyle = gate.unlocked ? "#5c4a2e" : gate.armed ? "#2d4c49" : "#241d15";
       ctx.fillRect(-halfW + 4, -h + 10, doorW, h - 6);
       ctx.fillRect(halfW - 4 - doorW, -h + 10, doorW, h - 6);
+
+      // Armed countdown / latch progress ring centered on the gate seal
+      if (isL2 && gate.armed && !gate.unlocked) {
+        const armFrac = Math.max(0, Math.min(1, gate.armTimer / this.config.LEVEL_2.ARM_DURATION));
+        ctx.strokeStyle = "rgba(182, 224, 228, 0.25)";
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.arc(0, -h * 0.45, 13, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = gate.latchProgress > 0.05 ? "#7ae8d6" : "#ffe6a6";
+        ctx.beginPath();
+        ctx.arc(0, -h * 0.45, 13, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * armFrac);
+        ctx.stroke();
+      }
 
       // Bronze lock seal (disappears smoothly as gate opens)
       if (gate.openProgress < 0.7) {
         ctx.globalAlpha = 1 - gate.openProgress / 0.7;
-        ctx.fillStyle = isCurrent ? "#f6df9f" : "#9c7433";
+        ctx.fillStyle = gate.armed ? "#7ae8d6" : isCurrent ? "#f6df9f" : "#9c7433";
         ctx.beginPath();
         ctx.arc(0, -h * 0.45, 5.5, 0, Math.PI * 2);
         ctx.fill();
@@ -2213,18 +3686,31 @@ class GameEngine {
       }
 
       // Small status dot at lintel apex
-      ctx.fillStyle = gate.unlocked ? "#7ae8d6" : isCurrent ? "#f6df9f" : "#4b6160";
+      ctx.fillStyle = gate.unlocked ? "#7ae8d6" : gate.armed ? "#a6fff1" : isCurrent ? "#f6df9f" : "#4b6160";
       ctx.beginPath();
       ctx.arc(0, -h - 6, 3.8, 0, Math.PI * 2);
       ctx.fill();
 
-      // Compact gate label during gameplay
+      // Compact gate label during gameplay (shows sequence # in Level 2!)
       if (this.state === GAME_STATE.RUNNING) {
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.font = '700 9.5px system-ui, -apple-system, "Segoe UI", sans-serif';
-        ctx.fillStyle = gate.unlocked ? "#7ae8d6" : isCurrent ? "#f6df9f" : "rgba(214,234,236,0.55)";
-        ctx.fillText(gate.unlocked ? "OPEN" : gate.label.toUpperCase(), 0, -h - 18);
+        ctx.fillStyle = gate.unlocked
+          ? "#7ae8d6"
+          : gate.armed
+            ? "#a6fff1"
+            : isCurrent
+              ? "#f6df9f"
+              : "rgba(214,234,236,0.55)";
+        const text = gate.unlocked
+          ? "OPEN"
+          : gate.armed
+            ? "ARMED!"
+            : isL2
+              ? `G${gate.chordIndex + 1} · #${gate.sequenceOrder + 1}`
+              : gate.label.toUpperCase();
+        ctx.fillText(text, 0, -h - 18);
       }
 
       ctx.restore();
@@ -2232,53 +3718,144 @@ class GameEngine {
   }
 
   /**
-   * Renders the interlocking bronze sluice gears and connecting drive chains.
+   * Renders the interlocking bronze sluice gears, network links, belts, and momentum wave packets.
    */
   drawGears(ctx) {
-    // Connecting brass drive lines between neighboring gears
+    const isL2 = this.currentLevel === 2;
+
+    // 1. Connecting drive lines / mesh struts / animated belts
     ctx.save();
-    for (let i = 0; i < this.gears.length - 1; i++) {
-      const a = this.gears[i];
-      const b = this.gears[i + 1];
-      const active = a.isPowered || b.isPowered || Math.abs(a.angularVel) > 0.25 || Math.abs(b.angularVel) > 0.25;
-      ctx.strokeStyle = active ? "rgba(240, 207, 132, 0.52)" : "rgba(120, 108, 84, 0.35)";
-      ctx.lineWidth = active ? 2 : 1.4;
-      ctx.setLineDash(active ? [] : [4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
+    if (!isL2) {
+      for (let i = 0; i < this.gears.length - 1; i++) {
+        const a = this.gears[i];
+        const b = this.gears[i + 1];
+        const active = a.isPowered || b.isPowered || Math.abs(a.angularVel) > 0.25 || Math.abs(b.angularVel) > 0.25;
+        ctx.strokeStyle = active ? "rgba(240, 207, 132, 0.52)" : "rgba(120, 108, 84, 0.35)";
+        ctx.lineWidth = active ? 2 : 1.4;
+        ctx.setLineDash(active ? [] : [4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    } else {
+      for (const link of this.gearLinks) {
+        const a = this.gears[link.from];
+        const b = this.gears[link.to];
+        if (!a || !b) continue;
+        const speedMag = (Math.abs(a.angularVel) + Math.abs(b.angularVel)) * 0.5;
+        const bridgeActive = link.bridge >= 0 && this.ringBridges[link.bridge]?.active;
+        const active = speedMag > 0.22 || link.flowAlpha > 0.08;
+
+        if (link.type === "belt") {
+          ctx.strokeStyle = active
+            ? `rgba(240, 207, 132, ${Math.min(0.85, 0.4 + speedMag * 0.28).toFixed(2)})`
+            : "rgba(130, 114, 84, 0.32)";
+          ctx.lineWidth = 2.6;
+          ctx.setLineDash([6, 5]);
+          ctx.lineDashOffset = -link.beltOffset;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          ctx.strokeStyle = bridgeActive
+            ? "rgba(122, 232, 214, 0.65)"
+            : active
+              ? `rgba(240, 207, 132, ${Math.min(0.8, 0.3 + link.flowAlpha * 0.45).toFixed(2)})`
+              : "rgba(120, 108, 84, 0.30)";
+          ctx.lineWidth = bridgeActive ? 2.8 : active ? 2.1 : 1.3;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+      }
+
+      // Draw traveling multi-hop momentum energy packets
+      for (const p of this.momentumPulses) {
+        if (p.delay > 0) continue;
+        const a = this.gears[p.fromIndex];
+        const b = this.gears[p.toIndex];
+        if (!a || !b) continue;
+        const px = a.x + (b.x - a.x) * p.progress;
+        const py = a.y + (b.y - a.y) * p.progress;
+        ctx.fillStyle = p.color;
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur = 11;
+        ctx.beginPath();
+        ctx.arc(px, py, 3.6 + p.energy * 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.shadowBlur = 0;
     }
-    ctx.setLineDash([]);
     ctx.restore();
 
-    // Draw each rotating toothed gear
+    // 2. Draw each rotating toothed gear
     for (const gear of this.gears) {
       const r = gear.radius;
       const teeth = gear.teeth;
-      const toothDepth = 5;
-      const lit = gear.isPowered || gear.pulse > 0.08;
+      const toothDepth = gear.role === "flywheel" ? 6 : 5;
+      const lit = gear.isPowered || gear.pulse > 0.08 || gear.hopGlow > 0.1 || gear.isHovered;
+      const isRecoiling = gear.recoilTimer > 0;
 
       ctx.save();
       ctx.translate(gear.x, gear.y);
 
-      // Subtle glow when energized
-      if (lit) {
-        const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, r + 14);
-        glow.addColorStop(0, gear.isPowered ? "rgba(122, 232, 214, 0.38)" : "rgba(246, 223, 159, 0.45)");
+      // Speed threshold ring arc around Level 2 primary gate gears & flywheel
+      if (isL2 && (gear.role === "gate" || gear.role === "flywheel")) {
+        const energy = Math.min(1, gear.energy);
+        if (energy > 0.04 || gear.isHovered) {
+          ctx.strokeStyle = gear.isPowered
+            ? "rgba(122, 232, 214, 0.7)"
+            : isRecoiling
+              ? "rgba(255, 139, 123, 0.85)"
+              : "rgba(246, 223, 159, 0.55)";
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(0, 0, r + toothDepth + 4, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * energy);
+          ctx.stroke();
+        }
+      }
+
+      // Subtle glow when energized or hovered
+      if (lit || isRecoiling) {
+        const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, r + 15);
+        glow.addColorStop(
+          0,
+          isRecoiling
+            ? "rgba(255, 139, 123, 0.55)"
+            : gear.isPowered
+              ? "rgba(122, 232, 214, 0.42)"
+              : gear.hopGlow > 0.25
+                ? "rgba(122, 232, 214, 0.36)"
+                : "rgba(246, 223, 159, 0.48)"
+        );
         glow.addColorStop(1, "rgba(122, 232, 214, 0)");
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(0, 0, r + 14, 0, Math.PI * 2);
+        ctx.arc(0, 0, r + 15, 0, Math.PI * 2);
         ctx.fill();
       }
 
       ctx.rotate(gear.angle);
 
       // Outer toothed wheel
-      ctx.fillStyle = gear.isPowered ? "#c9a45c" : "#5e4d32";
-      ctx.strokeStyle = gear.isPowered ? "#f6df9f" : "#2f2618";
-      ctx.lineWidth = 1.4;
+      ctx.fillStyle = isRecoiling
+        ? "#a64c42"
+        : gear.isPowered
+          ? "#c9a45c"
+          : gear.energy > 0.35 || gear.isHovered
+            ? "#9c7c44"
+            : "#5e4d32";
+      ctx.strokeStyle = isRecoiling
+        ? "#ffb3a7"
+        : gear.isPowered || gear.isHovered
+          ? "#f6df9f"
+          : "#2f2618";
+      ctx.lineWidth = gear.isHovered ? 1.8 : 1.4;
       ctx.beginPath();
       for (let i = 0; i < teeth; i++) {
         const step = (Math.PI * 2) / teeth;
@@ -2296,16 +3873,17 @@ class GameEngine {
       ctx.fill();
       ctx.stroke();
 
-      // Inner cutout spokes
+      // Inner cutout spokes (6 spokes on Observatory Flywheel, 4 on others)
       ctx.fillStyle = "#162d2a";
       ctx.beginPath();
       ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = gear.isPowered ? "#f0cf84" : "#786240";
-      ctx.lineWidth = 2.6;
-      for (let s = 0; s < 4; s++) {
-        const sa = (s * Math.PI) / 2;
+      const spokeCount = gear.role === "flywheel" ? 6 : 4;
+      ctx.strokeStyle = gear.isPowered ? "#f0cf84" : gear.energy > 0.3 ? "#c9a45c" : "#786240";
+      ctx.lineWidth = gear.role === "flywheel" ? 2.4 : 2.6;
+      for (let s = 0; s < spokeCount; s++) {
+        const sa = (s * Math.PI * 2) / spokeCount;
         ctx.beginPath();
         ctx.moveTo(0, 0);
         ctx.lineTo(Math.cos(sa) * r * 0.62, Math.sin(sa) * r * 0.62);
@@ -2313,9 +3891,9 @@ class GameEngine {
       }
 
       // Center axle rivet
-      ctx.fillStyle = gear.isPowered ? "#7ae8d6" : "#b89652";
+      ctx.fillStyle = gear.isPowered ? "#7ae8d6" : gear.energy > 0.4 ? "#f6df9f" : "#b89652";
       ctx.beginPath();
-      ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+      ctx.arc(0, 0, gear.role === "flywheel" ? 5.2 : 4.2, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.restore();
@@ -2323,7 +3901,42 @@ class GameEngine {
   }
 
   /**
-   * Renders the active harmonic chord target card and feedback banner.
+   * Renders metallic bronze contact/recoil sparks emitted from the gear network.
+   */
+  drawGearSparks(ctx) {
+    ctx.save();
+    for (const sp of this.gearSparks) {
+      ctx.globalAlpha = Math.max(0, sp.life / sp.maxLife);
+      ctx.fillStyle = sp.color;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Renders shimmering acoustic energy tether arcs connecting struck bells to gears/rings.
+   */
+  drawSoundArcs(ctx) {
+    ctx.save();
+    for (const arc of this.soundArcs) {
+      const alpha = Math.max(0, arc.life / arc.maxLife);
+      ctx.globalAlpha = alpha * (arc.kind === "surge" ? 0.85 : 0.72);
+      ctx.strokeStyle = arc.color;
+      ctx.lineWidth = arc.kind === "surge" ? 3.2 : 2.1;
+      ctx.setLineDash(arc.kind === "miss" ? [5, 5] : []);
+      ctx.beginPath();
+      ctx.moveTo(arc.x0, arc.y0);
+      ctx.quadraticCurveTo(arc.cx, arc.cy, arc.x1, arc.y1);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  /**
+   * Renders the active harmonic chord target card, Level 2 readiness badges, and feedback toast.
    */
   drawChordPuzzle(ctx) {
     if (this.state !== GAME_STATE.RUNNING) return;
@@ -2331,53 +3944,105 @@ class GameEngine {
     if (!chord) return;
 
     const { LOGICAL_WIDTH: w } = this.config;
+    const isL2 = this.currentLevel === 2;
+    const rule = this.getActiveGateRule();
+    const activeGate = this.getActiveGate();
+    const isOrdered = Boolean(isL2 && rule && (rule.mode === "ordered" || rule.mode === "finale"));
     const centerX = w / 2;
-    const y = 78;
-    const slotW = 54;
+    const y = 76;
+    const slotW = isL2 && chord.notes.length >= 5 ? 48 : 54;
     const slotH = 28;
     const gap = 8;
     const notesTotalW = chord.notes.length * slotW + (chord.notes.length - 1) * gap;
-    const cardW = Math.max(250, notesTotalW + 44);
-    const cardH = 66;
+    const cardW = Math.max(isL2 ? 316 : 250, notesTotalW + 46);
+    const cardH = isL2 ? 84 : 66;
 
     ctx.save();
     // Frosted card background
-    ctx.fillStyle = "rgba(9, 24, 30, 0.68)";
-    ctx.strokeStyle = "rgba(224, 184, 104, 0.34)";
-    ctx.lineWidth = 1.2;
+    ctx.fillStyle = "rgba(9, 24, 30, 0.72)";
+    ctx.strokeStyle = activeGate && activeGate.armed
+      ? "rgba(122, 232, 214, 0.75)"
+      : "rgba(224, 184, 104, 0.36)";
+    ctx.lineWidth = activeGate && activeGate.armed ? 1.8 : 1.2;
     ctx.beginPath();
     ctx.roundRect(centerX - cardW / 2, y, cardW, cardH, 14);
     ctx.fill();
     ctx.stroke();
 
-    // Chord name header
+    // Chord name header (+ Gate sequence & mode badge on Level 2)
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = "#f6df9f";
-    ctx.font = '700 13px Georgia, "Palatino Linotype", serif';
-    ctx.fillText(`Chord: ${chord.name}  •  ${chord.subtitle}`, centerX, y + 17);
+    ctx.fillStyle = activeGate && activeGate.armed ? "#7ae8d6" : "#f6df9f";
+    ctx.font = '700 12.5px Georgia, "Palatino Linotype", serif';
+    const header = isL2 && activeGate && rule
+      ? `Gate ${activeGate.chordIndex + 1}: ${chord.name}  •  ${rule.modeLabel}`
+      : `Chord: ${chord.name}  •  ${chord.subtitle}`;
+    ctx.fillText(header, centerX, y + 16);
 
     // Note slots
     const startX = centerX - notesTotalW / 2;
-    const slotY = y + 30;
+    const slotY = y + 29;
     ctx.font = '700 12px system-ui, -apple-system, "Segoe UI", sans-serif';
 
     chord.notes.forEach((noteName, i) => {
-      const matched = this.chordBuffer.includes(noteName);
+      const matched = isOrdered
+        ? i < this.chordBuffer.length || Boolean(activeGate && activeGate.armed)
+        : this.chordBuffer.includes(noteName) || Boolean(activeGate && activeGate.armed);
+      const isNext = isOrdered && !matched && i === this.chordBuffer.length;
       const sx = startX + i * (slotW + gap);
 
-      ctx.fillStyle = matched ? "#f0cf84" : "rgba(20, 48, 56, 0.85)";
+      ctx.fillStyle = matched
+        ? activeGate && activeGate.armed
+          ? "#7ae8d6"
+          : "#f0cf84"
+        : isNext
+          ? "rgba(240, 207, 132, 0.22)"
+          : "rgba(20, 48, 56, 0.85)";
       ctx.beginPath();
       ctx.roundRect(sx, slotY, slotW, slotH, 9);
       ctx.fill();
 
-      ctx.strokeStyle = matched ? "#fff1c7" : "rgba(224, 184, 104, 0.45)";
-      ctx.lineWidth = matched ? 1.8 : 1;
+      ctx.strokeStyle = matched
+        ? "#fff7db"
+        : isNext
+          ? "#ffe6a6"
+          : "rgba(224, 184, 104, 0.42)";
+      ctx.lineWidth = matched || isNext ? 1.8 : 1;
       ctx.stroke();
 
       ctx.fillStyle = matched ? "#132220" : "#e8f4f6";
       ctx.fillText(noteName, sx + slotW / 2, slotY + slotH / 2 + 0.5);
+
+      // Tiny order pip on ordered / finale sequences
+      if (isOrdered) {
+        ctx.fillStyle = matched ? "#132220" : isNext ? "#ffe6a6" : "rgba(218, 236, 240, 0.55)";
+        ctx.font = '700 8px system-ui, -apple-system, "Segoe UI", sans-serif';
+        ctx.fillText(String(i + 1), sx + 8, slotY + 7);
+        ctx.font = '700 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+      }
     });
+
+    // Level 2 mechanical readiness bar (Notes / Torque / Ring Phase)
+    if (isL2 && activeGate && rule) {
+      const gear = this.gears[activeGate.chordIndex];
+      const fw = this.gears[7];
+      const spd = rule.mode === "finale" || rule.gateIndex === 3
+        ? Math.max(gear ? Math.abs(gear.angularVel) : 0, fw ? Math.abs(fw.angularVel) : 0)
+        : gear ? Math.abs(gear.angularVel) : 0;
+      const spdOk = spd >= rule.minSpeed;
+      const ringsOk = rule.requireRings.every((ri) => this.isRingEnergized(this.puzzleRings[ri]));
+      const phaseOk = !rule.alignWindow || this.isRingAligned(this.puzzleRings[rule.ringIndex]);
+
+      ctx.font = '600 9.5px system-ui, -apple-system, "Segoe UI", sans-serif';
+      const statusY = y + 71;
+      const spdTxt = `${spdOk ? "✓" : "○"} RPM ${spd.toFixed(2)}/${rule.minSpeed.toFixed(2)}`;
+      const ringCodes = rule.requireRings.map((ri) => this.puzzleRings[ri]?.code || "").join("+");
+      const ringTxt = `${ringsOk ? "✓" : "○"} Ring ${ringCodes}`;
+      const phaseTxt = rule.alignWindow ? `${phaseOk ? "✓" : "○"} Align` : "— Free Phase";
+
+      ctx.fillStyle = spdOk && ringsOk && phaseOk ? "#7ae8d6" : "rgba(218, 236, 240, 0.80)";
+      ctx.fillText(`${spdTxt}   •   ${ringTxt}   •   ${phaseTxt}`, centerX, statusY);
+    }
 
     // Temporary feedback toast below the chord card
     if (this.chordFeedback) {
@@ -2391,9 +4056,9 @@ class GameEngine {
             : "#b8ebe4";
 
       ctx.globalAlpha = alpha;
-      ctx.font = '600 13px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.font = '600 12.5px system-ui, -apple-system, "Segoe UI", sans-serif';
       ctx.fillStyle = color;
-      ctx.fillText(fb.text, centerX, y + cardH + 18);
+      ctx.fillText(fb.text, centerX, y + cardH + 17);
     }
 
     ctx.restore();
@@ -2455,14 +4120,42 @@ class GameEngine {
    * Draws all tuned terrace-sluice carillon bells, arches, highlights, and labels.
    */
   drawBells(ctx) {
+    const activeChord = this.state === GAME_STATE.RUNNING ? this.getActiveChord() : null;
+    const activeRule = this.currentLevel === 2 ? this.getActiveGateRule() : null;
+    const activeGate = this.currentLevel === 2 ? this.getActiveGate() : null;
+    const isOrdered = Boolean(activeRule && (activeRule.mode === "ordered" || activeRule.mode === "finale"));
+    const nextOrderedNote = isOrdered && activeChord && !(activeGate && activeGate.armed)
+      ? activeChord.notes[this.chordBuffer.length]
+      : null;
+
     for (const bell of this.bells) {
       const s = bell.size;
       const archW = 28 * s;
       const archH = 44 * s;
-      const glowStrength = Math.max(bell.highlight * 0.55, bell.ringTimer);
+      const isTargetNote = Boolean(
+        this.currentLevel === 2 && activeChord && activeChord.notes.includes(bell.note)
+      );
+      const isNextOrdered = Boolean(nextOrderedNote && bell.note === nextOrderedNote);
+      const glowStrength = Math.max(
+        bell.highlight * 0.55,
+        bell.ringTimer,
+        isNextOrdered ? 0.55 + 0.25 * Math.sin(this.elapsedTime * 5) : 0
+      );
 
       ctx.save();
       ctx.translate(bell.x, bell.y);
+
+      // Subtle target ring under bells belonging to the active Level 2 chord
+      if (isTargetNote && this.state === GAME_STATE.RUNNING) {
+        const pulse = 0.55 + 0.35 * Math.sin(this.elapsedTime * (isNextOrdered ? 5.2 : 2.8));
+        ctx.strokeStyle = isNextOrdered
+          ? `rgba(255, 230, 166, ${pulse.toFixed(2)})`
+          : `rgba(122, 232, 214, ${(pulse * 0.5).toFixed(2)})`;
+        ctx.lineWidth = isNextOrdered ? 2.4 : 1.4;
+        ctx.beginPath();
+        ctx.ellipse(0, 12, archW * 1.05, 8.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
 
       // Flooded sluice stone base beneath the frame
       ctx.fillStyle = "rgba(18, 38, 36, 0.72)";
@@ -2825,12 +4518,15 @@ class GameEngine {
 
   drawCarillonPavilion(ctx) {
     const { COLORS } = this.config;
-    const baseX = 215;
-    const baseY = 362;
+    const isL2 = this.currentLevel === 2;
+    const basePositions = isL2 ? [88, 1192] : [215];
+    const baseY = isL2 ? 356 : 362;
     const sway = Math.sin(this.elapsedTime * 1.4) * 0.06;
 
-    ctx.save();
-    ctx.translate(baseX, baseY);
+    for (const baseX of basePositions) {
+      ctx.save();
+      ctx.translate(baseX, baseY);
+      if (isL2) ctx.scale(0.84, 0.84);
 
     // Pillars
     ctx.fillStyle = COLORS.PAVILION;
@@ -2892,6 +4588,7 @@ class GameEngine {
     });
 
     ctx.restore();
+    }
   }
 
   drawPaddyTerraces(ctx) {
@@ -2974,11 +4671,19 @@ class GameEngine {
 
   drawLanterns(ctx) {
     const { COLORS } = this.config;
-    const positions = [
-      { x: 168, y: 318, r: 22 },
-      { x: 262, y: 318, r: 22 },
-      { x: 1035, y: 452, r: 18 },
-    ];
+    const positions =
+      this.currentLevel === 2
+        ? [
+            { x: 50, y: 318, r: 20 },
+            { x: 126, y: 318, r: 20 },
+            { x: 1154, y: 318, r: 20 },
+            { x: 1230, y: 318, r: 20 },
+          ]
+        : [
+            { x: 168, y: 318, r: 22 },
+            { x: 262, y: 318, r: 22 },
+            { x: 1035, y: 452, r: 18 },
+          ];
 
     for (const p of positions) {
       const pulse = 0.82 + 0.18 * Math.sin(this.elapsedTime * 2.6 + p.x);
@@ -3043,7 +4748,7 @@ class GameEngine {
 
   drawRain(ctx) {
     const { COLORS } = this.config;
-    const windSlope = 0.22;
+    const windSlope = this.currentLevel === 2 ? 0.28 : 0.22;
 
     ctx.lineCap = "round";
 
