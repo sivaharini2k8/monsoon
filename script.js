@@ -208,6 +208,9 @@ class GameEngine {
       pauseOverlay: document.getElementById("pause-overlay"),
       instructionsModal: document.getElementById("instructions-modal"),
       score: document.getElementById("hud-score"),
+      level: document.getElementById("hud-level"),
+      gates: document.getElementById("hud-gates"),
+      water: document.getElementById("hud-water"),
       combo: document.getElementById("hud-combo"),
       harmonyFill: document.getElementById("hud-harmony-fill"),
       tempo: document.getElementById("hud-tempo"),
@@ -217,9 +220,11 @@ class GameEngine {
       btnCloseInstructions: document.getElementById("btn-close-instructions"),
       btnInstructionsOk: document.getElementById("btn-instructions-ok"),
       btnPause: document.getElementById("btn-pause"),
+      btnRestart: document.getElementById("btn-restart"),
       btnMenu: document.getElementById("btn-menu"),
       btnSound: document.getElementById("btn-sound"),
       btnResume: document.getElementById("btn-resume"),
+      btnPauseRestart: document.getElementById("btn-pause-restart"),
       btnPauseMenu: document.getElementById("btn-pause-menu"),
       hudFooterText: document.getElementById("hud-footer-text"),
       victoryOverlay: document.getElementById("victory-overlay"),
@@ -796,8 +801,10 @@ class GameEngine {
       }
     });
     this.ui.btnPause?.addEventListener("click", () => this.pause());
+    this.ui.btnRestart?.addEventListener("click", () => this.retryCurrentLevel());
     this.ui.btnSound?.addEventListener("click", () => this.toggleSound());
     this.ui.btnResume?.addEventListener("click", () => this.start());
+    this.ui.btnPauseRestart?.addEventListener("click", () => this.retryCurrentLevel());
     this.ui.btnMenu?.addEventListener("click", () => this.returnToMenu());
     this.ui.btnPauseMenu?.addEventListener("click", () => this.returnToMenu());
     this.ui.btnReplayLevel1?.addEventListener("click", () => this.replayLevel1());
@@ -955,6 +962,12 @@ class GameEngine {
     this.keys.clear();
     this.isPointerDragging = false;
     this.damageFlashAlpha = 0.36;
+    if (this.currentLevel === 2) {
+      this.progress.level2BestScore = Math.max(this.progress.level2BestScore, this.score);
+    } else {
+      this.progress.level1BestScore = Math.max(this.progress.level1BestScore, this.score);
+    }
+    this.saveProgress();
     this.playDissonanceSound();
     this.stopAmbientRain();
     this.updateHUD();
@@ -2621,8 +2634,26 @@ class GameEngine {
    * Updates HUD text and harmony bar.
    */
   updateHUD() {
+    if (this.ui.level) {
+      this.ui.level.textContent = `L${this.currentLevel}`;
+    }
     if (this.ui.score) {
       this.ui.score.textContent = String(this.score).padStart(5, "0");
+    }
+    if (this.ui.gates) {
+      const openCount = this.gates ? this.gates.filter((g) => g.unlocked).length : 0;
+      const total = this.gates ? this.gates.length : 0;
+      this.ui.gates.textContent = `${openCount}/${total}`;
+    }
+    if (this.ui.water) {
+      const lvl = this.waterSystem ? this.waterSystem.overallLevel : 0;
+      this.ui.water.textContent = `${Math.round(lvl * 100)}%`;
+      const lvlCfg = this.getLevelConfig();
+      this.ui.water.classList.toggle("is-danger", lvl >= lvlCfg.OVERFLOW_THRESHOLD);
+      this.ui.water.classList.toggle(
+        "is-warning",
+        lvl >= lvlCfg.FLOOD_THRESHOLD && lvl < lvlCfg.OVERFLOW_THRESHOLD
+      );
     }
     if (this.ui.combo) {
       this.ui.combo.textContent = `×${this.combo}`;

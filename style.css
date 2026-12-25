@@ -341,6 +341,18 @@ body {
   color: var(--brass-light);
 }
 
+.hud-water {
+  color: #7ae8d6;
+}
+
+.hud-water.is-warning {
+  color: #f6df9f;
+}
+
+.hud-water.is-danger {
+  color: #ff9b8f;
+}
+
 .hud-meter-wrap {
   display: flex;
   flex-direction: column;

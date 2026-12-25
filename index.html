@@ -44,11 +44,19 @@
       <!-- In-Game HUD -->
       <header id="game-hud" class="hud" aria-label="Game HUD" hidden>
         <div class="hud-group hud-left">
+          <div class="hud-pill hud-pill-compact">
+            <span class="hud-label">Level</span>
+            <span id="hud-level" class="hud-value hud-accent">L1</span>
+          </div>
           <div class="hud-pill">
             <span class="hud-label">Score</span>
             <span id="hud-score" class="hud-value">00000</span>
           </div>
-          <div class="hud-pill">
+          <div class="hud-pill hud-pill-compact">
+            <span class="hud-label">Gates</span>
+            <span id="hud-gates" class="hud-value">0/5</span>
+          </div>
+          <div class="hud-pill hud-pill-compact">
             <span class="hud-label">Streak</span>
             <span id="hud-combo" class="hud-value hud-accent">×1</span>
           </div>
@@ -65,11 +73,18 @@
 
         <div class="hud-group hud-right">
           <div class="hud-pill hud-pill-compact">
+            <span class="hud-label">Water</span>
+            <span id="hud-water" class="hud-value hud-water">32%</span>
+          </div>
+          <div class="hud-pill hud-pill-compact">
             <span class="hud-label">Rainfall</span>
             <span id="hud-tempo" class="hud-value">Gentle</span>
           </div>
           <button id="btn-sound" class="hud-icon-btn" type="button" title="Toggle Sound (M)" aria-label="Toggle sound" aria-pressed="true">
             &#128266;
+          </button>
+          <button id="btn-restart" class="hud-icon-btn" type="button" title="Restart Level" aria-label="Restart level">
+            &#8635;
           </button>
           <button id="btn-pause" class="hud-icon-btn" type="button" title="Pause (Esc)" aria-label="Pause game">
             &#10074;&#10074;
@@ -92,6 +107,7 @@
           <p class="modal-subtitle">The monsoon holds its breath.</p>
           <div class="modal-actions">
             <button id="btn-resume" class="btn btn-primary" type="button">Resume</button>
+            <button id="btn-pause-restart" class="btn btn-secondary" type="button">Restart</button>
             <button id="btn-pause-menu" class="btn btn-secondary" type="button">Main Menu</button>
           </div>
         </div>
