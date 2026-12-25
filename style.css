@@ -570,3 +570,52 @@ body {
   letter-spacing: 0.04em;
 }
 
+/* Lose / Failure Screen */
+.lose-card {
+  width: min(92%, 500px);
+  border-color: rgba(255, 139, 123, 0.55);
+  box-shadow:
+    0 24px 70px rgba(4, 12, 16, 0.82),
+    0 0 38px rgba(255, 118, 102, 0.18);
+}
+
+.lose-eyebrow {
+  color: #ff9b8f;
+}
+
+.lose-title {
+  color: #ffc2ba;
+}
+
+.lose-hint {
+  font-size: clamp(0.74rem, 1.05vw, 0.84rem);
+  color: var(--mist-text);
+  margin-bottom: 1.1rem;
+}
+
+.lose-hint kbd {
+  display: inline-block;
+  padding: 0.02rem 0.32rem;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 155, 143, 0.5);
+  color: #ffc2ba;
+  font-family: inherit;
+  font-size: 0.9em;
+}
+
+.btn-danger {
+  background: linear-gradient(180deg, #f29d91 0%, #c95d52 100%);
+  color: #1c0f0e;
+  border-color: rgba(255, 210, 204, 0.65);
+  box-shadow:
+    0 8px 22px rgba(201, 93, 82, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.38);
+}
+
+.btn-danger:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    0 12px 28px rgba(242, 157, 145, 0.44),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+

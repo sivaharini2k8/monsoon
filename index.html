@@ -176,6 +176,41 @@
           </div>
         </div>
       </section>
+
+      <!-- Level Lose / Failure Screen -->
+      <section id="lose-overlay" class="overlay overlay-dim" aria-label="Sanctuary Overwhelmed" role="dialog" aria-modal="true" hidden>
+        <div class="modal-card lose-card">
+          <p class="title-eyebrow lose-eyebrow">Monsoon Overflow</p>
+          <h2 id="lose-title" class="modal-title lose-title">Harmony Lost</h2>
+          <p id="lose-reason" class="modal-subtitle">Rising floodwaters overwhelmed the hillside sluice.</p>
+
+          <div class="victory-stats">
+            <div class="victory-stat">
+              <span class="hud-label">Level</span>
+              <span id="lose-level" class="victory-stat-value">1</span>
+            </div>
+            <div class="victory-stat">
+              <span class="hud-label">Score</span>
+              <span id="lose-score" class="victory-stat-value">0</span>
+            </div>
+            <div class="victory-stat">
+              <span class="hud-label">Gates Open</span>
+              <span id="lose-gates" class="victory-stat-value">0 / 5</span>
+            </div>
+            <div class="victory-stat">
+              <span class="hud-label">Water Level</span>
+              <span id="lose-water" class="victory-stat-value">100%</span>
+            </div>
+          </div>
+
+          <p class="lose-hint">Press <kbd>R</kbd> or click Retry for an instant restart.</p>
+
+          <div class="modal-actions">
+            <button id="btn-retry-level" class="btn btn-danger" type="button">Retry Level</button>
+            <button id="btn-lose-menu" class="btn btn-secondary" type="button">Main Menu</button>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 

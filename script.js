@@ -55,6 +55,12 @@ const GAME_CONFIG = Object.freeze({
     OBJECTIVE: "Unlock all 5 acoustic gates",
     WATER_CALM_SCALE: 0.72,
     MISS_PENALTY: 10,
+    FLOOD_THRESHOLD: 0.78,
+    OVERFLOW_THRESHOLD: 0.88,
+    FLOOD_DRAIN_RATE: 10,
+    OVERFLOW_DRAIN_RATE: 8,
+    OVERFLOW_GRACE_SEC: 14,
+    FLOOD_MOVE_SCALE: 0.72,
     BELLS: Object.freeze([
       { id: "bell-1", note: "D4",  freq: 293.66, x: 185, y: 452, size: 1.24, key: "1", top: "#f2d28b", bottom: "#8c5c28", ring: "#f6df9f" },
       { id: "bell-2", note: "E4",  freq: 329.63, x: 342, y: 506, size: 1.15, key: "2", top: "#e8c47e", bottom: "#7d5426", ring: "#f0d08a" },
@@ -79,6 +85,12 @@ const GAME_CONFIG = Object.freeze({
     OBJECTIVE: "Unlock all 6 acoustic gates",
     WATER_CALM_SCALE: 1.32,
     MISS_PENALTY: 14,
+    FLOOD_THRESHOLD: 0.66,
+    OVERFLOW_THRESHOLD: 0.82,
+    FLOOD_DRAIN_RATE: 18,
+    OVERFLOW_DRAIN_RATE: 13,
+    OVERFLOW_GRACE_SEC: 9,
+    FLOOD_MOVE_SCALE: 0.58,
     BELLS: Object.freeze([
       { id: "l2-bell-1", note: "C4",  freq: 261.63, x: 138, y: 466, size: 1.26, key: "1", top: "#e9c67f", bottom: "#7d4f24", ring: "#f6df9f" },
       { id: "l2-bell-2", note: "D4",  freq: 293.66, x: 268, y: 552, size: 1.18, key: "2", top: "#dfb978", bottom: "#724b26", ring: "#f2d28b" },
@@ -222,6 +234,15 @@ class GameEngine {
       btnContinueLevel2: document.getElementById("btn-continue-level2"),
       btnReplayLevel1: document.getElementById("btn-replay-level1"),
       btnVictoryMenu: document.getElementById("btn-victory-menu"),
+      loseOverlay: document.getElementById("lose-overlay"),
+      loseTitle: document.getElementById("lose-title"),
+      loseReason: document.getElementById("lose-reason"),
+      loseLevel: document.getElementById("lose-level"),
+      loseScore: document.getElementById("lose-score"),
+      loseGates: document.getElementById("lose-gates"),
+      loseWater: document.getElementById("lose-water"),
+      btnRetryLevel: document.getElementById("btn-retry-level"),
+      btnLoseMenu: document.getElementById("btn-lose-menu"),
     };
 
     this.state = GAME_STATE.BOOT;
@@ -291,6 +312,14 @@ class GameEngine {
     this.lastRippleHopCount = 0;
     this.waterSystem = this.createWaterSystem();
     this.levelCompleted = false;
+    this.levelFailed = false;
+    this.failReason = "";
+    this.overflowActive = false;
+    this.overflowTimer = 0;
+    this.floodedZones = [];
+    this.playerInFlood = false;
+    this.warningPulse = 0;
+    this.damageFlashAlpha = 0;
     this.victoryParticles = [];
     this.victoryBannerAlpha = 0;
 
@@ -774,6 +803,8 @@ class GameEngine {
     this.ui.btnReplayLevel1?.addEventListener("click", () => this.replayLevel1());
     this.ui.btnVictoryMenu?.addEventListener("click", () => this.returnToMenu());
     this.ui.btnContinueLevel2?.addEventListener("click", () => this.continueToLevel2());
+    this.ui.btnRetryLevel?.addEventListener("click", () => this.retryCurrentLevel());
+    this.ui.btnLoseMenu?.addEventListener("click", () => this.returnToMenu());
   }
 
   /**
@@ -876,10 +907,66 @@ class GameEngine {
   }
 
   /**
+   * Populates and displays the Lose / Failure screen overlay.
+   */
+  showLoseScreen() {
+    if (!this.ui.loseOverlay) return;
+    if (this.ui.loseTitle) {
+      this.ui.loseTitle.textContent =
+        this.currentLevel === 2 ? "Observatory Flooded" : "Harmony Lost";
+    }
+    if (this.ui.loseReason) {
+      this.ui.loseReason.textContent =
+        this.failReason || "Rising floodwaters overwhelmed the hillside sluice.";
+    }
+    if (this.ui.loseLevel) this.ui.loseLevel.textContent = String(this.currentLevel);
+    if (this.ui.loseScore) this.ui.loseScore.textContent = String(this.score);
+    if (this.ui.loseGates) {
+      const openCount = this.gates.filter((g) => g.unlocked).length;
+      this.ui.loseGates.textContent = `${openCount} / ${this.gates.length}`;
+    }
+    if (this.ui.loseWater) {
+      const pct = this.waterSystem ? Math.round(this.waterSystem.overallLevel * 100) : 0;
+      this.ui.loseWater.textContent = `${pct}%`;
+    }
+    this.ui.loseOverlay.hidden = false;
+  }
+
+  hideLoseScreen() {
+    if (this.ui.loseOverlay) {
+      this.ui.loseOverlay.hidden = true;
+    }
+  }
+
+  /**
+   * Instantly restarts the current level from a clean state.
+   */
+  retryCurrentLevel() {
+    this.loadLevel(this.currentLevel);
+  }
+
+  /**
+   * Triggers player failure state and presents the Lose screen.
+   */
+  triggerFailure(reason) {
+    if (this.levelFailed || this.levelCompleted) return;
+    this.levelFailed = true;
+    this.failReason = reason;
+    this.keys.clear();
+    this.isPointerDragging = false;
+    this.damageFlashAlpha = 0.36;
+    this.playDissonanceSound();
+    this.stopAmbientRain();
+    this.updateHUD();
+    this.showLoseScreen();
+  }
+
+  /**
    * Loads the specified level cleanly (1 or 2).
    */
   loadLevel(levelNum) {
     this.hideVictoryScreen();
+    this.hideLoseScreen();
     this.runToken += 1;
     this.currentLevel = levelNum === 2 ? 2 : 1;
     this.score = 0;
@@ -968,6 +1055,15 @@ class GameEngine {
 
     if (key === "m" && !event.repeat) {
       this.toggleSound();
+      return;
+    }
+
+    if (key === "r" && !event.repeat && this.levelFailed) {
+      this.retryCurrentLevel();
+      return;
+    }
+
+    if (this.levelFailed) {
       return;
     }
 
@@ -2574,8 +2670,17 @@ class GameEngine {
    */
   returnToMenu() {
     this.hideVictoryScreen();
+    this.hideLoseScreen();
     this.runToken += 1;
     this.currentLevel = 1;
+    this.levelFailed = false;
+    this.failReason = "";
+    this.overflowActive = false;
+    this.overflowTimer = 0;
+    this.floodedZones = [];
+    this.playerInFlood = false;
+    this.warningPulse = 0;
+    this.damageFlashAlpha = 0;
     this.score = 0;
     this.combo = 1;
     this.harmony = 100;
@@ -2727,11 +2832,15 @@ class GameEngine {
     }
 
     // Update player character when playing
-    if (this.state === GAME_STATE.RUNNING) {
+    if (this.state === GAME_STATE.RUNNING && !this.levelFailed) {
       this.updatePlayer(dt);
-    } else {
+      this.updateDangerMechanics(dt);
+    } else if (!this.levelFailed) {
       // Gentle idle breathing bob on title screen
       this.player.bobOffset = Math.sin(this.elapsedTime * 2.2) * 1.5;
+    }
+    if (this.damageFlashAlpha > 0) {
+      this.damageFlashAlpha = Math.max(0, this.damageFlashAlpha - dt * 0.75);
     }
 
     // Update click target indicator
@@ -3075,11 +3184,163 @@ class GameEngine {
   }
 
   /**
+   * Detects flooded terrace collisions, dangerous overflow conditions, and player failure.
+   */
+  updateDangerMechanics(dt) {
+    if (this.levelCompleted || this.levelFailed || !this.waterSystem) return;
+
+    const lvl = this.getLevelConfig();
+    const ws = this.waterSystem;
+    const playerBounds = this.getPlayerBounds();
+
+    // 1. Identify flooded terrace sections (above FLOOD_THRESHOLD)
+    this.floodedZones = [];
+    let inFlood = false;
+    for (let i = 0; i < this.terraces.length; i++) {
+      const t = this.terraces[i];
+      if ((t.waterLevel || 0) >= lvl.FLOOD_THRESHOLD) {
+        const yMin = t.y - 16;
+        const yMax = t.y + t.height * 0.85;
+        this.floodedZones.push({ tier: i, yMin, yMax, level: t.waterLevel, pressure: t.pressure || 0 });
+
+        // Collision check between player feet/bounds and flooded terrace band
+        if (playerBounds.centerY + playerBounds.radius * 0.5 >= yMin && this.player.y <= yMax) {
+          inFlood = true;
+        }
+      }
+    }
+    this.playerInFlood = inFlood;
+
+    // 2. Detect dangerous water overflow condition
+    const anyCriticalTier = this.terraces.some((t) => (t.waterLevel || 0) >= 0.92);
+    this.overflowActive = ws.overallLevel >= lvl.OVERFLOW_THRESHOLD || anyCriticalTier;
+
+    if (this.overflowActive) {
+      this.overflowTimer = Math.min(lvl.OVERFLOW_GRACE_SEC, this.overflowTimer + dt);
+      this.harmony = Math.max(0, this.harmony - lvl.OVERFLOW_DRAIN_RATE * dt);
+    } else {
+      this.overflowTimer = Math.max(0, this.overflowTimer - dt * 1.4);
+    }
+
+    // 3. Apply floodwater harmony drain & subtle splash pulse
+    if (this.playerInFlood) {
+      this.harmony = Math.max(0, this.harmony - lvl.FLOOD_DRAIN_RATE * dt);
+      this.damageFlashAlpha = Math.max(this.damageFlashAlpha, 0.08 + 0.05 * Math.sin(this.elapsedTime * 8));
+    }
+
+    const lowHarmony = this.harmony <= 30;
+    if (this.overflowActive || this.playerInFlood || lowHarmony) {
+      this.warningPulse = Math.min(1, this.warningPulse + dt * 3.5);
+    } else {
+      this.warningPulse = Math.max(0, this.warningPulse - dt * 2.5);
+    }
+
+    this.updateHUD();
+
+    // 4. Failure conditions
+    if (this.harmony <= 0) {
+      this.triggerFailure(
+        this.playerInFlood
+          ? "You remained in the flooded terrace until harmony faded."
+          : this.overflowActive
+            ? "Monsoon overflow drained the sanctuary's harmony."
+            : "Dissonance shattered the carillon's harmony."
+      );
+    } else if (this.overflowTimer >= lvl.OVERFLOW_GRACE_SEC) {
+      this.triggerFailure(
+        `Sustained terrace overflow breached the Level ${this.currentLevel} sluice walls.`
+      );
+    }
+  }
+
+  /**
+   * Renders visual warning indicators: flooded terrace highlights, pulsing vignette, and alert banner.
+   */
+  drawDangerWarnings(ctx) {
+    if (this.state !== GAME_STATE.RUNNING || this.levelCompleted) return;
+    const { LOGICAL_WIDTH: w, LOGICAL_HEIGHT: h } = this.config;
+    const lvl = this.getLevelConfig();
+
+    // 1. Shimmering hazard stripe on flooded terrace bands
+    if (this.floodedZones && this.floodedZones.length > 0) {
+      const shimmer = 0.14 + 0.08 * Math.sin(this.elapsedTime * 5.2);
+      ctx.save();
+      for (const z of this.floodedZones) {
+        const t = this.terraces[z.tier];
+        if (!t) continue;
+        ctx.fillStyle = `rgba(255, 118, 102, ${shimmer.toFixed(3)})`;
+        ctx.beginPath();
+        for (let i = 0; i <= 20; i++) {
+          const x = (i / 20) * w;
+          const y = this.getTerraceTopY(t, x);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        for (let i = 20; i >= 0; i--) {
+          const x = (i / 20) * w;
+          const y = this.getTerraceTopY(t, x) + t.height * 0.72;
+          ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 2. Pulsing red-coral edge vignette on flood/overflow/low-harmony danger
+    if (this.warningPulse > 0.02 || this.damageFlashAlpha > 0.01) {
+      const pulse = 0.55 + 0.45 * Math.sin(this.elapsedTime * 6.5);
+      const alpha = Math.min(0.42, this.warningPulse * 0.22 * pulse + this.damageFlashAlpha);
+      const vig = ctx.createRadialGradient(w / 2, h / 2, h * 0.34, w / 2, h / 2, w * 0.62);
+      vig.addColorStop(0, "rgba(255, 92, 82, 0)");
+      vig.addColorStop(1, `rgba(210, 62, 54, ${alpha.toFixed(3)})`);
+      ctx.save();
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
+
+    // 3. Compact warning banner below top HUD when danger is active
+    let msg = "";
+    if (this.overflowActive) {
+      const remain = Math.max(0, Math.ceil(lvl.OVERFLOW_GRACE_SEC - this.overflowTimer));
+      msg = `⚠ OVERFLOW DANGER — Unlock gates! (${remain}s)`;
+    } else if (this.playerInFlood) {
+      msg = "⚠ FLOODED TERRACE — Move to higher ground!";
+    } else if (this.harmony <= 30) {
+      msg = `⚠ LOW HARMONY (${Math.round(this.harmony)}%) — Ring accurate notes!`;
+    }
+
+    if (msg) {
+      const bw = 330;
+      const bh = 26;
+      const bx = (w - bw) / 2;
+      const by = h - 104;
+      ctx.save();
+      ctx.fillStyle = "rgba(42, 16, 16, 0.80)";
+      ctx.strokeStyle = "rgba(255, 139, 123, 0.82)";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 13);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#ffd0c9";
+      ctx.font = '700 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText(msg, w / 2, by + bh / 2 + 0.5);
+      ctx.restore();
+    }
+  }
+
+  /**
    * Updates player keyboard/mouse movement, boundary clamping, and animations.
    */
   updatePlayer(dt) {
     const p = this.player;
     const cfg = this.config.PLAYER;
+    const moveScale = this.playerInFlood ? this.getLevelConfig().FLOOD_MOVE_SCALE : 1;
 
     // 1. Read keyboard directional input
     let ix = 0;
@@ -3097,16 +3358,16 @@ class GameEngine {
       p.targetX = null;
       p.targetY = null;
       const len = Math.hypot(ix, iy);
-      desiredVx = (ix / len) * p.speed;
-      desiredVy = (iy / len) * p.speed * 0.85;
+      desiredVx = (ix / len) * p.speed * moveScale;
+      desiredVy = (iy / len) * p.speed * 0.85 * moveScale;
     } else if (p.targetX !== null && p.targetY !== null) {
       // 2. Mouse click/drag target movement
       const dx = p.targetX - p.x;
       const dy = p.targetY - p.y;
       const dist = Math.hypot(dx, dy);
       if (dist > cfg.ARRIVE_THRESHOLD) {
-        desiredVx = (dx / dist) * p.speed;
-        desiredVy = (dy / dist) * p.speed * 0.85;
+        desiredVx = (dx / dist) * p.speed * moveScale;
+        desiredVy = (dy / dist) * p.speed * 0.85 * moveScale;
       } else {
         p.targetX = null;
         p.targetY = null;
@@ -3224,6 +3485,7 @@ class GameEngine {
       this.drawTutorialCard(ctx);
     }
     this.drawStruckSequence(ctx);
+    this.drawDangerWarnings(ctx);
     this.drawVictoryCelebration(ctx);
   }
 
